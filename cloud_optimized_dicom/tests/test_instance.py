@@ -593,6 +593,40 @@ def _tar_nested_instance(path: str, tmp_path) -> Instance:
     return Instance(dicom_uri=f"{tmp_path / 'series'}.tar://instances/nested.dcm")
 
 
+def test_delete_dependencies_keeps_a_dependency_whose_crc32c_differs(
+    blob_store: BlobStore, datastore_path: str, local_instance_path: str
+):
+    """A lone dependency is taken to be the instance's own P10 file, so one whose
+    bytes no longer match the instance is left in place."""
+    dependency_uri = f"{datastore_path}/source/changed.dcm"
+    blob_store.upload_bytes(dependency_uri, b"not the instance's bytes")
+    instance = Instance(
+        dicom_uri=local_instance_path,
+        dependencies=[dependency_uri],
+        blob_store=blob_store,
+    )
+
+    instance.delete_dependencies(validate_blob_hash=True)
+
+    assert blob_store.exists(dependency_uri)
+
+
+def test_delete_dependencies_deletes_a_dependency_whose_crc32c_matches(
+    blob_store: BlobStore, datastore_path: str, local_instance_path: str
+):
+    dependency_uri = f"{datastore_path}/source/original.dcm"
+    blob_store.upload_file(dependency_uri, local_instance_path)
+    instance = Instance(
+        dicom_uri=local_instance_path,
+        dependencies=[dependency_uri],
+        blob_store=blob_store,
+    )
+
+    instance.delete_dependencies(validate_blob_hash=True)
+
+    assert not blob_store.exists(dependency_uri)
+
+
 def test_delete_dependencies_keeps_a_file_replaced_after_its_hash_was_checked(
     blob_store: BlobStore,
     datastore_path: str,

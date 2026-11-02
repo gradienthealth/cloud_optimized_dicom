@@ -11,10 +11,16 @@ from google.api_core.exceptions import (
     PreconditionFailed,
     RequestRangeNotSatisfiable,
 )
+from google.cloud import storage
 from google.cloud.storage.constants import NEARLINE_STORAGE_CLASS
 
 import cloud_optimized_dicom.instance
-from cloud_optimized_dicom.blob_store import BlobStore, FakeBlobStore, GcsBlobStore
+from cloud_optimized_dicom.blob_store import (
+    BlobStore,
+    FakeBlobStore,
+    GcsBlobStore,
+    as_blob_store,
+)
 from cloud_optimized_dicom.cod_object import CODObject
 from cloud_optimized_dicom.instance import Instance
 from cloud_optimized_dicom.tests.conftest import DATASTORE_BASE, ONLINE
@@ -242,3 +248,18 @@ def test_append_fetches_with_the_client_an_instance_brings(
 
     assert len(result.new) == 1
     assert clients_used == [source_client]
+
+
+def test_as_blob_store_wraps_a_gcs_client():
+    client = storage.Client.create_anonymous_client()
+
+    wrapped = as_blob_store(client)
+
+    assert isinstance(wrapped, GcsBlobStore)
+    assert wrapped.client is client
+
+
+def test_as_blob_store_passes_a_store_through():
+    store = FakeBlobStore()
+
+    assert as_blob_store(store) is store
