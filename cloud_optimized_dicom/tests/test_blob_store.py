@@ -17,11 +17,19 @@ import cloud_optimized_dicom.instance
 from cloud_optimized_dicom.blob_store import BlobStore, FakeBlobStore, GcsBlobStore
 from cloud_optimized_dicom.cod_object import CODObject
 from cloud_optimized_dicom.instance import Instance
-from cloud_optimized_dicom.tests.conftest import DATASTORE_BASE
+from cloud_optimized_dicom.tests.conftest import DATASTORE_BASE, ONLINE
 from cloud_optimized_dicom.utils import delete_uploaded_blobs, generate_ptr_crc32c
 
 
-@pytest.fixture(params=["fake", "gcs"])
+@pytest.fixture(
+    params=[
+        "fake",
+        pytest.param(
+            "gcs",
+            marks=pytest.mark.skipif(not ONLINE, reason="needs SISKIN_ENV_ENABLED"),
+        ),
+    ]
+)
 def store(request: pytest.FixtureRequest) -> BlobStore:
     if request.param == "fake":
         return FakeBlobStore()
@@ -31,8 +39,7 @@ def store(request: pytest.FixtureRequest) -> BlobStore:
 @pytest.fixture
 def prefix(store: BlobStore, worker_namespace: str) -> str:
     path = f"{DATASTORE_BASE}/{worker_namespace}/blob_store"
-    if isinstance(store, GcsBlobStore):
-        delete_uploaded_blobs(store.client, [path])
+    delete_uploaded_blobs(store, [path])
     return path
 
 
