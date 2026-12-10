@@ -99,7 +99,7 @@ def _resize(frame: np.ndarray, max_dim=128) -> np.ndarray:
         return frame
     else:
         # Pin the long side rather than derive it: float division lands just
-        # under `max_dim` for some sizes (512 / 5.12 is 99.99...), and frames
+        # under `max_dim` for some sizes (109 / 1.09 is 99.99...), and frames
         # of different sizes cannot share one video.
         new_width = max(1, round(width * max_dim / large_size))
         new_height = max(1, round(height * max_dim / large_size))
