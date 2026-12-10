@@ -43,6 +43,7 @@ from cloud_optimized_dicom.utils import (
     is_remote,
     public_method,
     read_thumbnail_into_array,
+    upload_and_count_bytes,
     upload_and_count_file,
 )
 
@@ -559,7 +560,7 @@ class CODObject:
         thumbnail_blob = storage.Blob.from_string(
             thumbnail_metadata["uri"], client=self.client
         )
-        thumbnail_blob.upload_from_filename(thumbnail_local_path)
+        upload_and_count_file(thumbnail_blob, thumbnail_local_path)
         # we just synced the thumbnail, so it is guaranteed to be in the same state as the datastore
         self._thumbnail_synced = True
 
@@ -690,7 +691,7 @@ class CODObject:
             logger.critical(msg)
             raise ErrorLogExistsError(msg)
         logger.warning(f"GRADIENT_STATE_LOGS:UPLOADING_ERROR_LOG:{self}:{message}")
-        error_blob.upload_from_string(message)
+        upload_and_count_bytes(error_blob, message)
 
     @public_method()
     def integrity_check(self):
