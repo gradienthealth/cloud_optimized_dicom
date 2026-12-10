@@ -1,15 +1,20 @@
 import json
+import os
 
 import requests
 import requests.adapters
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import storage
 
-from cloud_optimized_dicom.utils import upload_and_count_file
+from cloud_optimized_dicom.cod_object import CODObject
+
+STUDY_UID = "1.2.826.0.1.3680043.8.498.1"
+SERIES_UID = "1.2.826.0.1.3680043.8.498.2"
 
 
 class _RateLimitedOnceAdapter(requests.adapters.BaseAdapter):
-    """Answers the first upload with a 429 and every other request with success."""
+    """Answers the first upload with a 429, other uploads with success, and
+    every read with a 404."""
 
     def __init__(self):
         super().__init__()
@@ -19,9 +24,13 @@ class _RateLimitedOnceAdapter(requests.adapters.BaseAdapter):
         response = requests.Response()
         response.request = request
         response.url = request.url
-        if "/upload/" in request.url:
-            self.upload_attempts += 1
-        if "/upload/" in request.url and self.upload_attempts == 1:
+        response.headers["content-type"] = "application/json"
+        if "/upload/" not in request.url:
+            response.status_code = 404
+            response._content = b'{"error": {"code": 404}}'
+            return response
+        self.upload_attempts += 1
+        if self.upload_attempts == 1:
             response.status_code = 429
             response._content = b'{"error": {"code": 429}}'
         else:
@@ -33,14 +42,13 @@ class _RateLimitedOnceAdapter(requests.adapters.BaseAdapter):
                     "storageClass": "STANDARD",
                 }
             ).encode()
-        response.headers["content-type"] = "application/json"
         return response
 
     def close(self):
         pass
 
 
-def test_upload_retries_after_rate_limit(tmp_path):
+def test_thumbnail_sync_retries_after_rate_limit():
     """google-cloud-storage 2.x retries an upload only when asked, so this
     fails against 2.x if the retry is dropped; 3.x retries by default."""
     adapter = _RateLimitedOnceAdapter()
@@ -51,11 +59,22 @@ def test_upload_retries_after_rate_limit(tmp_path):
     client = storage.Client(
         project="project", credentials=AnonymousCredentials(), _http=session
     )
-    local_path = tmp_path / "thumbnail.jpg"
-    local_path.write_bytes(b"jpeg bytes")
-    blob = storage.Blob.from_string("gs://bucket/thumbnail.jpg", client=client)
+    cod_obj = CODObject(
+        datastore_path="gs://bucket/dicomweb",
+        client=client,
+        study_uid=STUDY_UID,
+        series_uid=SERIES_UID,
+        mode="w",
+        sync_on_exit=False,
+    )
+    cod_obj._metadata.metadata_fields["thumbnail"] = {
+        "uri": "gs://bucket/dicomweb/thumbnail.jpg"
+    }
+    with open(os.path.join(cod_obj.get_temp_dir(), "thumbnail.jpg"), "wb") as f:
+        f.write(b"jpeg bytes")
+    cod_obj._thumbnail_synced = False
 
-    upload_and_count_file(blob, str(local_path))
+    cod_obj._sync_thumbnail()
 
     assert adapter.upload_attempts == 2
-    assert blob.storage_class == "STANDARD"
+    assert cod_obj._thumbnail_synced
