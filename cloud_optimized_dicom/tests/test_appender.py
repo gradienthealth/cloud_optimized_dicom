@@ -5,6 +5,7 @@ import pydicom
 import pytest
 from google.cloud import storage
 
+import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom.append import AppendResult, _assert_not_too_large
 from cloud_optimized_dicom.cod_object import CODObject
 from cloud_optimized_dicom.hints import Hints
@@ -529,3 +530,53 @@ def test_append_records_recompressed_transfer_syntax(
     assert len(same + conflict + errors) == 0
     recorded = cod_obj._metadata.instances[instance.instance_uid()].metadata
     assert recorded["00020010"]["Value"] == [pydicom.uid.JPEG2000Lossless]
+
+
+@pytest.mark.parametrize(
+    ("counter_name", "edit_dataset"),
+    [
+        ("APPEND_DUPLICATES", None),
+        ("APPEND_CONFLICTS", lambda ds: ds.add_new((0x1234, 0x5678), "DS", "1")),
+    ],
+)
+def test_append_counts_instances_that_add_nothing_new(
+    gcs_client: storage.Client,
+    datastore_path: str,
+    local_instance_path: str,
+    test_study_uid: str,
+    test_series_uid: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    counter_name,
+    edit_dataset,
+):
+    cod_obj = CODObject(
+        client=gcs_client,
+        datastore_path=datastore_path,
+        study_uid=test_study_uid,
+        series_uid=test_series_uid,
+        mode="w",
+        sync_on_exit=False,
+    )
+    instance = Instance(dicom_uri=local_instance_path)
+    cod_obj.append([instance])
+    if edit_dataset is not None:
+        edited_path = str(tmp_path / "edited.dcm")
+        with pydicom.dcmread(local_instance_path) as ds:
+            edit_dataset(ds)
+            ds.save_as(edited_path)
+        instance = Instance(dicom_uri=edited_path)
+    counter = _CountingCounter()
+    monkeypatch.setattr(metrics, counter_name, counter)
+
+    cod_obj.append([instance])
+
+    assert counter.total == 1
+
+
+class _CountingCounter:
+    def __init__(self):
+        self.total = 0
+
+    def inc(self, n=1):
+        self.total += n

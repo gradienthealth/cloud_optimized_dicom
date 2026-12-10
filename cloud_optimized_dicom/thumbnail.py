@@ -81,10 +81,12 @@ def _convert_frames_to_mp4(
         for frame in frames:
             process.stdin.write(frame.tobytes())
         process.stdin.close()
-        process.wait()
+        return_code = process.wait()
     except Exception as e:
         process.kill()
         raise RuntimeError(f"Failed to write video: {str(e)}")
+    if return_code != 0:
+        raise RuntimeError(f"ffmpeg exited with code {return_code} writing video")
 
 
 def _resize(frame: np.ndarray, max_dim=128) -> np.ndarray:
@@ -96,12 +98,20 @@ def _resize(frame: np.ndarray, max_dim=128) -> np.ndarray:
         resize_logger.debug(f"No resize needed. Longer dimension is already {max_dim}")
         return frame
     else:
-        ratio = large_size / max_dim
+        # Pin the long side rather than derive it: float division lands just
+        # under `max_dim` for some sizes (512 / 5.12 is 99.99...), and frames
+        # of different sizes cannot share one video.
+        new_width = max(1, round(width * max_dim / large_size))
+        new_height = max(1, round(height * max_dim / large_size))
+        if width >= height:
+            new_width = max_dim
+        else:
+            new_height = max_dim
         # Note: It"s important to use cv2 here, the numpy resize function returns something that looks like noise
         # Note: this resize function has backward width and height from numpy arrays for some reason, so this is correct
         frame = cv2.resize(
             frame,
-            dsize=(int(width / ratio), int(height / ratio)),
+            dsize=(new_width, new_height),
             interpolation=cv2.INTER_LINEAR,
         )
         resize_logger.debug(
@@ -199,23 +209,22 @@ def _normalize_and_convert(
         invert_monochrome1: Whether to invert the frame if MONOCHROME1 (default: `True`)
 
     Returns:
-        A numpy array of the frame in uint8 format.
-
-    Raises:
-        ValueError: If the frame is blank (i.e. all pixels have the same value).
+        A numpy array of the frame in uint8 format. A blank frame (all pixels
+        the same value) comes back black.
     """
 
     normalize_logger = logger.getChild("NORMALIZE")
     min, max = np.min(frame), np.max(frame)
+    if max == min:
+        normalize_logger.debug(f"Frame is blank (all pixels have value {max})")
+        return np.zeros(frame.shape, dtype=np.uint8)
     if min == 0 and max == 255:
         normalize_logger.debug(
             "No normalization needed (frame already ranges from 0-255)"
         )
-        return frame
-    normalize_logger.debug(f"Normalizing frame: ({min},{max}) -> (0,255)")
-    if max == min:
-        raise ValueError(f"Frame is blank (all pixels have value {max})")
-    frame = ((frame - min) / (max - min)) * 255
+    else:
+        normalize_logger.debug(f"Normalizing frame: ({min},{max}) -> (0,255)")
+        frame = ((frame - min) / (max - min)) * 255
     phot_interp = ds.get("PhotometricInterpretation").upper().strip()
     if phot_interp == "MONOCHROME1" and invert_monochrome1:
         normalize_logger.debug("Inverting frame (MONOCHROME1)")
