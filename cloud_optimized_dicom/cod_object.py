@@ -559,7 +559,7 @@ class CODObject:
         thumbnail_blob = storage.Blob.from_string(
             thumbnail_metadata["uri"], client=self.client
         )
-        thumbnail_blob.upload_from_filename(thumbnail_local_path)
+        upload_and_count_file(thumbnail_blob, thumbnail_local_path)
         # we just synced the thumbnail, so it is guaranteed to be in the same state as the datastore
         self._thumbnail_synced = True
 
