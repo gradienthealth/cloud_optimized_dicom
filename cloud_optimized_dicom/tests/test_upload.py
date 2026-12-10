@@ -38,7 +38,7 @@ class _RateLimitedOnceAdapter(requests.adapters.BaseAdapter):
             response._content = json.dumps(
                 {
                     "bucket": "bucket",
-                    "name": "thumbnail.jpg",
+                    "name": "object",
                     "storageClass": "STANDARD",
                 }
             ).encode()
@@ -48,25 +48,13 @@ class _RateLimitedOnceAdapter(requests.adapters.BaseAdapter):
         pass
 
 
+# google-cloud-storage 2.x retries an upload only when asked, so these fail
+# against 2.x if a retry is dropped; 3.x retries every upload by default.
+
+
 def test_thumbnail_sync_retries_after_rate_limit():
-    """google-cloud-storage 2.x retries an upload only when asked, so this
-    fails against 2.x if the retry is dropped; 3.x retries by default."""
     adapter = _RateLimitedOnceAdapter()
-    session = requests.Session()
-    session.mount("https://", adapter)
-    # The storage client reads this off its transport to pick an endpoint.
-    session.is_mtls = False
-    client = storage.Client(
-        project="project", credentials=AnonymousCredentials(), _http=session
-    )
-    cod_obj = CODObject(
-        datastore_path="gs://bucket/dicomweb",
-        client=client,
-        study_uid=STUDY_UID,
-        series_uid=SERIES_UID,
-        mode="w",
-        sync_on_exit=False,
-    )
+    cod_obj = _cod_object_behind(adapter)
     cod_obj._metadata.metadata_fields["thumbnail"] = {
         "uri": "gs://bucket/dicomweb/thumbnail.jpg"
     }
@@ -78,3 +66,31 @@ def test_thumbnail_sync_retries_after_rate_limit():
 
     assert adapter.upload_attempts == 2
     assert cod_obj._thumbnail_synced
+
+
+def test_error_log_upload_retries_after_rate_limit():
+    adapter = _RateLimitedOnceAdapter()
+    cod_obj = _cod_object_behind(adapter)
+
+    cod_obj.upload_error_log("series failed")
+
+    assert adapter.upload_attempts == 2
+
+
+def _cod_object_behind(adapter: requests.adapters.BaseAdapter) -> CODObject:
+    """Returns a write-mode CODObject whose storage requests go to `adapter`."""
+    session = requests.Session()
+    session.mount("https://", adapter)
+    # The storage client reads this off its transport to pick an endpoint.
+    session.is_mtls = False
+    client = storage.Client(
+        project="project", credentials=AnonymousCredentials(), _http=session
+    )
+    return CODObject(
+        datastore_path="gs://bucket/dicomweb",
+        client=client,
+        study_uid=STUDY_UID,
+        series_uid=SERIES_UID,
+        mode="w",
+        sync_on_exit=False,
+    )

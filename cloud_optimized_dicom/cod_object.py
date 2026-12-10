@@ -43,6 +43,7 @@ from cloud_optimized_dicom.utils import (
     is_remote,
     public_method,
     read_thumbnail_into_array,
+    upload_and_count_bytes,
     upload_and_count_file,
 )
 
@@ -690,7 +691,7 @@ class CODObject:
             logger.critical(msg)
             raise ErrorLogExistsError(msg)
         logger.warning(f"GRADIENT_STATE_LOGS:UPLOADING_ERROR_LOG:{self}:{message}")
-        error_blob.upload_from_string(message)
+        upload_and_count_bytes(error_blob, message)
 
     @public_method()
     def integrity_check(self):
