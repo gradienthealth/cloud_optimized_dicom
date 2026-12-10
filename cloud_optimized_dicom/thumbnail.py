@@ -411,6 +411,11 @@ def _generate_thumbnail_frames(
     for instance_uid, instance in uid_to_instance.items():
         with instance.open() as f:
             ds = pydicom.dcmread(f, defer_size=1024)
+            if "PixelRepresentation" not in ds:
+                # pydicom refuses to decode without it. Assume unsigned, the
+                # usual value; a signed image then renders with wrong contrast
+                # rather than failing the series' thumbnail.
+                ds.PixelRepresentation = 0
             instance_frame_metadata = []
             for instance_frame_index, frame in enumerate(pydicom.iter_pixels(ds)):
                 thumbnail_frame, anchors = _generate_thumbnail_frame_and_anchors(

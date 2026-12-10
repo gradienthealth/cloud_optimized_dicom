@@ -150,6 +150,23 @@ def test_gen_monochrome2(
     validate_thumbnail(thumbnail, cod_obj, expected_frame_count=1)
 
 
+def test_gen_without_pixel_representation(
+    gcs_client: storage.Client,
+    thumbnail_datastore_path: str,
+    test_data_dir: str,
+    tmp_path,
+):
+    """Some archives omit the type 1 Pixel Representation element"""
+    ds = pydicom.dcmread(os.path.join(test_data_dir, "monochrome2.dcm"))
+    del ds.PixelRepresentation
+    dicom_path = str(tmp_path / "no_pixel_representation.dcm")
+    ds.save_as(dicom_path)
+    cod_obj, thumbnail = ingest_and_generate_thumbnail(
+        [dicom_path], thumbnail_datastore_path, gcs_client
+    )
+    validate_thumbnail(thumbnail, cod_obj, expected_frame_count=1)
+
+
 def test_gen_mp4_mixed_phot_interp(
     gcs_client: storage.Client,
     thumbnail_datastore_path: str,
