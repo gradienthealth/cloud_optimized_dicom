@@ -71,6 +71,7 @@ def append(
     """
     verification = Verification(verification)
     append_result = AppendResult(new=[], same=[], conflict=[], errors=[])
+    input_count = len(instances)
     # remove overlarge instances
     instances, append_result = _assert_not_too_large(
         cod_object, instances, max_instance_size, max_series_size, append_result
@@ -91,13 +92,13 @@ def append(
     if not state_change.new and not state_change.diff:
         logger.warning(f"No new instances: {cod_object}")
         metrics.SERIES_DUPE_COUNTER.inc()
-        _count_instance_outcomes(instances, append_result)
+        _count_instance_outcomes(input_count, append_result)
         return append_result
     # handle diff
     append_result = _handle_diff(cod_object, state_change.diff, append_result)
     # Edge case: no NEW state changes, but some DIFFs -> return early
     if not state_change.new:
-        _count_instance_outcomes(instances, append_result)
+        _count_instance_outcomes(input_count, append_result)
         return append_result
     # handle new
     append_result = _handle_new(
@@ -107,19 +108,23 @@ def append(
         compress=compress,
         verification=verification,
     )
-    _count_instance_outcomes(instances, append_result)
+    _count_instance_outcomes(input_count, append_result)
     metrics.TAR_SUCCESS_COUNTER.inc()
     metrics.TAR_BYTES_PROCESSED.inc(os.path.getsize(cod_object.tar_file_path))
     return append_result
 
 
-def _count_instance_outcomes(instances: list[Instance], append_result: AppendResult):
-    """Adds one append call's per-instance outcomes to the append counters."""
+def _count_instance_outcomes(input_count: int, append_result: AppendResult):
+    """Adds one append call's per-instance outcomes to the append counters.
+
+    `input_count` is the number of instances the call received, before any
+    were filtered out as too large, duplicated, or from another series.
+    """
     metrics.APPEND_CONFLICTS.inc(len(append_result.conflict))
     metrics.APPEND_DUPLICATES.inc(len(append_result.same))
     metrics.APPEND_FAILS.inc(len(append_result.errors))
     metrics.APPEND_SUCCESSES.inc(len(append_result.new))
-    metrics.TOTAL_FILES_PROCESSED.inc(len(instances))
+    metrics.TOTAL_FILES_PROCESSED.inc(input_count)
 
 
 def _assert_not_too_large(

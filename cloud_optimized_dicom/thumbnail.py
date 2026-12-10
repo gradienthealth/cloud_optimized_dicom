@@ -84,7 +84,7 @@ def _convert_frames_to_mp4(
         return_code = process.wait()
     except Exception as e:
         process.kill()
-        raise RuntimeError(f"Failed to write video: {str(e)}")
+        raise RuntimeError(f"ffmpeg failed writing video: {e}")
     if return_code != 0:
         raise RuntimeError(f"ffmpeg exited with code {return_code} writing video")
 
