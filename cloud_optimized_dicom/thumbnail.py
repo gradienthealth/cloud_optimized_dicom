@@ -1,7 +1,7 @@
 import dataclasses
 import logging
 import os
-from typing import TYPE_CHECKING, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 import cv2
 import ffmpeg
@@ -40,6 +40,10 @@ class SeriesMissingPixelDataError(ThumbnailError):
 
 class NoExtractablePixelDataError(ThumbnailError):
     """Series has pixel data, but we failed to extract any of it."""
+
+
+class AllFramesBlankError(SeriesMissingPixelDataError):
+    """Every frame in the series is blank, so there is nothing to show."""
 
 
 # Utility functions having to do with converting a numpy array of pixel data into jpgs and mp4s
@@ -209,15 +213,16 @@ def _normalize_and_convert(
         invert_monochrome1: Whether to invert the frame if MONOCHROME1 (default: `True`)
 
     Returns:
-        A numpy array of the frame in uint8 format. A blank frame (all pixels
-        the same value) comes back black.
+        A numpy array of the frame in uint8 format.
+
+    Raises:
+        ValueError: If the frame is blank (i.e. all pixels have the same value).
     """
 
     normalize_logger = logger.getChild("NORMALIZE")
     min, max = np.min(frame), np.max(frame)
     if max == min:
-        normalize_logger.debug(f"Frame is blank (all pixels have value {max})")
-        return np.zeros(frame.shape, dtype=np.uint8)
+        raise ValueError(f"Frame is blank (all pixels have value {max})")
     if min == 0 and max == 255:
         normalize_logger.debug(
             "No normalization needed (frame already ranges from 0-255)"
@@ -332,7 +337,7 @@ def _pad(
 
 def _generate_thumbnail_frame_and_anchors(
     frame: np.ndarray, ds: pydicom.Dataset, thumbnail_size: int
-) -> Tuple[np.ndarray, dict]:
+) -> Optional[Tuple[np.ndarray, dict]]:
     """
     Given a DICOM frame (from `pydicom.pixels.iter_pixels`), create a thumbnail and record
     the mapping information between original and thumbnail coordinates.
@@ -343,7 +348,8 @@ def _generate_thumbnail_frame_and_anchors(
         thumbnail_size: The size of the thumbnail to generate.
 
     Returns:
-        Tuple containing:
+        `None` if the frame is blank (every pixel the same value after the
+        LUTs), otherwise a tuple containing:
         - The thumbnail as a numpy array (always thumbnail_size x thumbnail_size)
         - A dictionary of anchor points mapping between original and thumbnail coordinates
     """
@@ -352,6 +358,8 @@ def _generate_thumbnail_frame_and_anchors(
     frame = _resize(frame, max_dim=thumbnail_size)
     # step 2: apply modality, voi LUT/windowing, color LUT, etc.
     frame = _apply_pydicom_handling(frame, ds)
+    if np.min(frame) == np.max(frame):
+        return None
     # step 3: normalize between 0 and 255
     frame = _normalize_and_convert(frame, ds)
     # step 4: convert to BGR (what openCV expects)
@@ -401,11 +409,18 @@ def _generate_thumbnail_frames(
         uid_to_instance: A dictionary mapping instance UIDs to instances.
         thumbnail_size: The size of the thumbnail to generate.
 
+    Blank frames are left out of the thumbnail. An instance whose frames are
+    all blank stays in the metadata with an empty frame list.
+
     Returns:
         all_frames: list of thumbnail frames, in the form of raw numpy ndarrays
         thumbnail_metadata: metadata for the thumbnail
+
+    Raises:
+        AllFramesBlankError: If every frame in the series is blank.
     """
     all_frames = []
+    blank_frame_count = 0
     thumbnail_instance_metadata = {}
     thumbnail_index_to_instance_frame = []
     for instance_uid, instance in uid_to_instance.items():
@@ -418,9 +433,14 @@ def _generate_thumbnail_frames(
                 ds.PixelRepresentation = 0
             instance_frame_metadata = []
             for instance_frame_index, frame in enumerate(pydicom.iter_pixels(ds)):
-                thumbnail_frame, anchors = _generate_thumbnail_frame_and_anchors(
+                thumbnail = _generate_thumbnail_frame_and_anchors(
                     frame, ds, thumbnail_size
                 )
+                if thumbnail is None:
+                    blank_frame_count += 1
+                    metrics.THUMBNAIL_BLANK_FRAMES_SKIPPED.inc()
+                    continue
+                thumbnail_frame, anchors = thumbnail
                 # append thumbnail frame to list of all frames
                 all_frames.append(thumbnail_frame)
                 # append frame-level metadata to list of metadata for all of this instance's frames
@@ -434,6 +454,10 @@ def _generate_thumbnail_frames(
             thumbnail_instance_metadata[instance_uid] = {
                 "frames": instance_frame_metadata
             }
+    if not all_frames and blank_frame_count:
+        raise AllFramesBlankError(
+            f"All {blank_frame_count} frames are blank for cod object {cod_obj}"
+        )
     thumbnail_metadata = {
         "uri": os.path.join(
             cod_obj.datastore_series_uri,
@@ -510,6 +534,12 @@ def generate_thumbnail(
         metrics.THUMBNAIL_SUCCESSES.inc()
         metrics.THUMBNAIL_BYTES_PROCESSED.inc(os.path.getsize(thumbnail_path))
         return thumbnail_path
+    except AllFramesBlankError:
+        metrics.SERIES_ALL_FRAMES_BLANK.inc()
+        logger.warning(
+            f"Could not generate thumbnail for {cod_obj} because every frame is blank"
+        )
+        raise
     except SeriesMissingPixelDataError:
         metrics.SERIES_MISSING_PIXEL_DATA.inc()
         logger.warning(
@@ -561,19 +591,25 @@ def get_instance_thumbnail_slice(
         instance_uid: The UID of the instance to get the thumbnail slice for.
 
     Returns:
-        thumbnail_slice: a numpy array of the thumbnail slice
+        thumbnail_slice: a numpy array of the thumbnail slice. A single frame
+        comes back as one image; an instance whose frames were all blank comes
+        back empty along the first axis.
+
+    Raises:
+        ValueError: If the thumbnail metadata has no entry for `instance_uid`.
     """
     thumbnail_metadata = cod_obj._get_metadata_field("thumbnail")
-    # if thumbnail only contains one instance, assert that is the instance requested and return the full array
-    if len(thumbnail_metadata["instances"]) == 1:
-        assert (
-            instance_uid in thumbnail_metadata["instances"]
-        ), f"Instance UID {instance_uid} not found in thumbnail metadata"
-        return thumbnail_array
-    instance_frame_metadata = thumbnail_metadata["instances"][instance_uid]["frames"]
-    thumbnail_indices = [frame["thumbnail_index"] for frame in instance_frame_metadata]
-    # if we get here, we have a video thumbnail
-    instance_slice = thumbnail_array[thumbnail_indices]
+    instance_metadata = thumbnail_metadata["instances"].get(instance_uid)
+    if instance_metadata is None:
+        raise ValueError(f"Instance UID {instance_uid} not found in thumbnail metadata")
+    thumbnail_indices = [
+        frame["thumbnail_index"] for frame in instance_metadata["frames"]
+    ]
+    # A jpg thumbnail is one (H, W, 3) frame; give it the frame axis a video has.
+    frames = (
+        thumbnail_array[np.newaxis] if thumbnail_array.ndim == 3 else thumbnail_array
+    )
+    instance_slice = frames[thumbnail_indices]
     # if the instance slice is a single frame, return the frame (i.e. squeeze the first dimension)
     if instance_slice.shape[0] == 1:
         return instance_slice[0]

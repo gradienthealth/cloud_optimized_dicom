@@ -28,6 +28,15 @@ class TestGenerateThumbnailFrame:
         assert thumbnail.shape == (100, 100, 3)
         assert thumbnail.dtype == np.uint8
 
+    def test_blank_frame_is_skipped(self):
+        frame = np.full((64, 64), 700, dtype=np.uint16)
+
+        result = _generate_thumbnail_frame_and_anchors(
+            frame, _dataset("MONOCHROME2"), 100
+        )
+
+        assert result is None
+
 
 class TestNormalizeAndConvert:
     def test_full_range_monochrome1_frame_is_inverted(self):
@@ -36,14 +45,6 @@ class TestNormalizeAndConvert:
         normalized = _normalize_and_convert(frame, _dataset("MONOCHROME1"))
 
         np.testing.assert_array_equal(normalized, 255 - frame)
-
-    def test_blank_frame_comes_back_black(self):
-        frame = np.full((8, 8), 700, dtype=np.uint16)
-
-        normalized = _normalize_and_convert(frame, _dataset("MONOCHROME2"))
-
-        assert normalized.dtype == np.uint8
-        assert not normalized.any()
 
 
 class TestResize:
