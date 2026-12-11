@@ -462,7 +462,11 @@ def _generate_thumbnail_frames(
                 all_frames.append(thumbnail_frame)
                 # append frame-level metadata to list of metadata for all of this instance's frames
                 instance_frame_metadata.append(
-                    {"thumbnail_index": len(all_frames) - 1, "anchors": anchors}
+                    {
+                        "thumbnail_index": len(all_frames) - 1,
+                        "frame_index": instance_frame_index,
+                        "anchors": anchors,
+                    }
                 )
                 # update the list mapping index in overall thumbnail to index within instance (i.e 5th thumbnail frame = 3rd frame of instance 2)
                 thumbnail_index_to_instance_frame.append(

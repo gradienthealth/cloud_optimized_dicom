@@ -1,15 +1,18 @@
 import os
 from tempfile import NamedTemporaryFile
 
+import numpy as np
 import pydicom
 import pytest
 from google.cloud import storage
+from pydicom.uid import ExplicitVRLittleEndian, RLELossless
 
 import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom.append import AppendResult, _assert_not_too_large
 from cloud_optimized_dicom.cod_object import CODObject
 from cloud_optimized_dicom.hints import Hints
 from cloud_optimized_dicom.instance import Instance
+from cloud_optimized_dicom.tests.conftest import synthetic_image, write_encoded_image
 
 
 def test_instance_too_large(
@@ -572,6 +575,81 @@ def test_append_counts_instances_that_add_nothing_new(
     cod_obj.append([instance])
 
     assert counter.total == 1
+
+
+@pytest.mark.parametrize(
+    ("unused_bits", "is_overlay_stored"), [("keep", True), ("clear", False)]
+)
+def test_append_unused_bits(
+    gcs_client: storage.Client,
+    datastore_path: str,
+    test_study_uid: str,
+    test_series_uid: str,
+    tmp_path,
+    unused_bits,
+    is_overlay_stored,
+):
+    cod_obj = CODObject(
+        client=gcs_client,
+        datastore_path=datastore_path,
+        study_uid=test_study_uid,
+        series_uid=test_series_uid,
+        mode="w",
+        sync_on_exit=False,
+    )
+    image = _overlay_image(test_study_uid, test_series_uid, photometric="MONOCHROME2")
+    instance = Instance(
+        dicom_uri=write_encoded_image(
+            tmp_path / "overlay.dcm", ExplicitVRLittleEndian, image
+        )
+    )
+
+    new, same, conflict, errors = cod_obj.append(
+        [instance], compress=False, unused_bits=unused_bits
+    )
+
+    assert (len(new), len(same + conflict + errors)) == (1, 0)
+    with instance.open() as f:
+        words = np.frombuffer(pydicom.dcmread(f).PixelData, "<u2")
+    assert (words >> 12).any() == is_overlay_stored
+
+
+def test_append_refuses_an_instance_whose_unused_bits_cannot_be_cleared(
+    gcs_client: storage.Client,
+    datastore_path: str,
+    test_study_uid: str,
+    test_series_uid: str,
+    tmp_path,
+):
+    cod_obj = CODObject(
+        client=gcs_client,
+        datastore_path=datastore_path,
+        study_uid=test_study_uid,
+        series_uid=test_series_uid,
+        mode="w",
+        sync_on_exit=False,
+    )
+    image = _overlay_image(test_study_uid, test_series_uid, photometric="RGB")
+    instance = Instance(
+        dicom_uri=write_encoded_image(tmp_path / "overlay.dcm", RLELossless, image)
+    )
+
+    new, _, _, errors = cod_obj.append([instance], unused_bits="clear")
+
+    assert (len(new), len(errors)) == (0, 1)
+
+
+def _overlay_image(
+    study_uid: str, series_uid: str, photometric: str
+) -> pydicom.Dataset:
+    """Returns a 12-in-16-bit image with bit 15 set in every seventh sample."""
+    image = synthetic_image(photometric=photometric, bits_allocated=16, bits_stored=12)
+    image.StudyInstanceUID = study_uid
+    image.SeriesInstanceUID = series_uid
+    words = np.frombuffer(image.PixelData, "<u2").copy()
+    words[::7] |= 0x8000
+    image.PixelData = words.tobytes()
+    return image
 
 
 class _CountingCounter:

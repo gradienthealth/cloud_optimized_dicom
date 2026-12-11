@@ -57,6 +57,8 @@ TRANSCODE_OUTCOME_COUNTERS = {
     for outcome in TranscodeOutcome
 }
 TRANSCODE_BYTES_SAVED = _counter(APPEND_NAMESPACE, "transcode_bytes_saved")
+# Instances whose pixel data `Instance.clear_unused_bits` rewrote.
+UNUSED_BITS_CLEARED = _counter(APPEND_NAMESPACE, "unused_bits_cleared")
 
 # Storage class counters
 STD_CREATE_COUNTER = _counter(__name__, "num_STANDARD_creates")

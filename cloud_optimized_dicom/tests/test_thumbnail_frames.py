@@ -1,14 +1,19 @@
 """Offline tests for turning one decoded frame into thumbnail frames."""
 
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pydicom
 import pytest
+from pydicom.uid import ExplicitVRLittleEndian
 
+from cloud_optimized_dicom.instance import Instance
+from cloud_optimized_dicom.tests.conftest import synthetic_image, write_encoded_image
 from cloud_optimized_dicom.thumbnail import (
     _convert_frames_to_mp4,
     _generate_thumbnail_frame_and_anchors,
+    _generate_thumbnail_frames,
     _normalize_and_convert,
     _resize,
 )
@@ -53,6 +58,29 @@ class TestGenerateThumbnailFrame:
         result = _generate_thumbnail_frame_and_anchors(frame, _dataset("RGB"), 100)
 
         assert result is not None
+
+
+class TestGenerateThumbnailFrames:
+    def test_frames_keep_their_instance_frame_index_past_a_blank_frame(self, tmp_path):
+        image = synthetic_image(number_of_frames=3)
+        pixels = np.frombuffer(image.PixelData, "<u2").reshape(3, 64, 64).copy()
+        pixels[0] = 0
+        image.PixelData = pixels.tobytes()
+        path = write_encoded_image(
+            tmp_path / "multiframe.dcm", ExplicitVRLittleEndian, image
+        )
+        cod_obj = SimpleNamespace(datastore_series_uri="gs://bucket/series")
+
+        _, metadata = _generate_thumbnail_frames(
+            cod_obj, {"uid": Instance(dicom_uri=path)}, thumbnail_size=64
+        )
+
+        frames = metadata["instances"]["uid"]["frames"]
+        assert [(f["thumbnail_index"], f["frame_index"]) for f in frames] == [
+            (0, 1),
+            (1, 2),
+        ]
+        assert metadata["thumbnail_index_to_instance_frame"] == [["uid", 1], ["uid", 2]]
 
 
 class TestNormalizeAndConvert:

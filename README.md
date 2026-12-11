@@ -220,6 +220,8 @@ The check compares against the decoded source, so it cannot detect a decoder mis
 
 Decoding discards the bits above `BitsStored`, which some older images use for overlays, and no decode-back check can see that loss. At every verification level, an uncompressed or RLE instance that sets any of those bits keeps its original bytes (`transcode_passthrough_high_bits`). Signed samples whose high bits only extend the sign are re-encoded as usual. JPEG Lossless decodes with those bits already masked, so the check reads the sample precision each frame is coded with instead: a JPEG Lossless instance with any frame coded with more precision than `BitsStored`, or whose precision cannot be read, keeps its original bytes unchecked (`transcode_passthrough_high_bits_unchecked`).
 
+`append(..., unused_bits="clear")` clears those bits in every new instance before it is compressed, so an overlay hidden there never reaches the tar. Unsigned samples get them zeroed and signed samples get them sign-extended, the values a decoder reads either way. Uncompressed pixel data keeps its layout. Compressed pixel data that sets those bits, or JPEG Lossless coded with more precision than `BitsStored`, is decoded and stored uncompressed, and the re-encode above then compresses it again when `compress` is on. Compressed multi-sample pixel data that would need rewriting is refused as an error rather than stored with the bits. The default, `"keep"`, stores the bits as received.
+
 Ingest works on one instance at a time. The re-encode holds the instance's pixel data plus its compressed frames, so peak memory follows `max_instance_size`.
 
 JPEG Lossless is decoded with GDCM rather than pylibjpeg, whose libjpeg clamps out-of-range predictor reconstructions instead of wrapping them, saturating ultrasound from some vendors ([pylibjpeg-libjpeg#90](https://github.com/pydicom/pylibjpeg-libjpeg/issues/90)).
@@ -310,6 +312,7 @@ Both versions use the same overall structure:
         "frames": [
           {
             "thumbnail_index": 0,
+            "frame_index": 0,
             "anchors": {
               "original_size": {"width": 100, "height": 200},
               "thumbnail_upper_left": {"row": 0, "col": 10},
@@ -323,3 +326,9 @@ Both versions use the same overall structure:
   "other": {}
 }
 ```
+
+### Thumbnail frames
+
+A blank frame, one whose pixels all share a value or a colour, is left out of the thumbnail. An instance's `frames` list can therefore hold fewer entries than the instance has frames, and an instance whose frames were all blank keeps an empty list. Each entry's `frame_index` is the frame's position within its instance and `thumbnail_index` its position in the thumbnail, so find a frame's entry by matching one of them rather than by its position in the list. `thumbnail_index_to_instance_frame` maps each thumbnail frame to its instance and `frame_index`.
+
+Thumbnails written before `frame_index` existed never left frames out, so in those an entry's position in `frames` is its frame index.

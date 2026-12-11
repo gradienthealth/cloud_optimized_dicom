@@ -26,6 +26,7 @@ from cloud_optimized_dicom.transcode import (
     VerificationTracker,
     recompress_to_jpeg2000_lossless,
 )
+from cloud_optimized_dicom.unused_bits import clear_unused_bits
 from cloud_optimized_dicom.utils import (
     DICOM_PREAMBLE,
     _delete_gcs_dep,
@@ -380,6 +381,33 @@ class Instance:
             # regenerated UID would orphan the entry.
             ds.compress(syntax, generate_instance_uid=False)
             self._replace_local_file(ds)
+
+    def clear_unused_bits(self) -> bool:
+        """Clears the pixel data bits above `BitsStored`.
+
+        See `unused_bits.clear_unused_bits` for what clearing does to each
+        encoding. A changed instance lands in a new temp file, and `dicom_uri`
+        moves to it. Size and `crc32c` are recomputed.
+
+        Returns:
+            Whether the pixel data changed.
+
+        Raises:
+            ValueError: If the instance is remote or nested in a tar, or its
+                pixel data cannot be cleared.
+        """
+        if self.is_nested_in_tar or is_remote(self.dicom_uri):
+            raise ValueError(
+                f"Cannot clear unused bits in an instance that is nested in a tar or remote: {self}"
+            )
+        if not self.has_pixeldata:
+            return False
+        with self.open() as f, pydicom.dcmread(f, defer_size=1024) as ds:
+            if not clear_unused_bits(ds):
+                return False
+            self._replace_local_file(ds)
+        metrics.UNUSED_BITS_CLEARED.inc()
+        return True
 
     def append_to_series_tar(
         self,
