@@ -64,7 +64,22 @@ def _convert_frames_to_mp4(
     if any(frame.shape[:2] != (height, width) for frame in frames):
         raise ValueError("All frames must have the same shape.")
 
-    # Create ffmpeg process
+    # Encode beside the destination and move into place only on success, so
+    # a failed encode never leaves a partial file where a good thumbnail was.
+    root, extension = os.path.splitext(output_path)
+    partial_path = f"{root}.partial{extension}"
+    try:
+        _encode_mp4(frames, partial_path, width=width, height=height, fps=fps)
+    except Exception:
+        if os.path.exists(partial_path):
+            os.remove(partial_path)
+        raise
+    os.replace(partial_path, output_path)
+
+
+def _encode_mp4(
+    frames: list[np.ndarray], output_path: str, width: int, height: int, fps: int
+):
     process = (
         ffmpeg.input(
             "pipe:",
@@ -348,8 +363,8 @@ def _generate_thumbnail_frame_and_anchors(
         thumbnail_size: The size of the thumbnail to generate.
 
     Returns:
-        `None` if the frame is blank (every pixel the same value after the
-        LUTs), otherwise a tuple containing:
+        `None` if the frame is blank (every pixel the same value or color
+        after the LUTs), otherwise a tuple containing:
         - The thumbnail as a numpy array (always thumbnail_size x thumbnail_size)
         - A dictionary of anchor points mapping between original and thumbnail coordinates
     """
@@ -358,7 +373,9 @@ def _generate_thumbnail_frame_and_anchors(
     frame = _resize(frame, max_dim=thumbnail_size)
     # step 2: apply modality, voi LUT/windowing, color LUT, etc.
     frame = _apply_pydicom_handling(frame, ds)
-    if np.min(frame) == np.max(frame):
+    # Compare against the first pixel rather than min and max, so a solid
+    # color frame, whose channels differ from each other, counts as blank too.
+    if np.all(frame == frame[0, 0]):
         return None
     # step 3: normalize between 0 and 255
     frame = _normalize_and_convert(frame, ds)
@@ -602,6 +619,9 @@ def get_instance_thumbnail_slice(
     instance_metadata = thumbnail_metadata["instances"].get(instance_uid)
     if instance_metadata is None:
         raise ValueError(f"Instance UID {instance_uid} not found in thumbnail metadata")
+    # A lone instance owns every frame the thumbnail kept.
+    if len(thumbnail_metadata["instances"]) == 1:
+        return thumbnail_array
     thumbnail_indices = [
         frame["thumbnail_index"] for frame in instance_metadata["frames"]
     ]

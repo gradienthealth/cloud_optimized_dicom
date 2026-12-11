@@ -37,6 +37,23 @@ class TestGenerateThumbnailFrame:
 
         assert result is None
 
+    def test_solid_color_frame_is_skipped(self):
+        frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        frame[..., 0] = 255
+
+        result = _generate_thumbnail_frame_and_anchors(frame, _dataset("RGB"), 100)
+
+        assert result is None
+
+    def test_two_color_frame_is_kept(self):
+        frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        frame[:, :32, 0] = 255
+        frame[:, 32:, 2] = 255
+
+        result = _generate_thumbnail_frame_and_anchors(frame, _dataset("RGB"), 100)
+
+        assert result is not None
+
 
 class TestNormalizeAndConvert:
     def test_full_range_monochrome1_frame_is_inverted(self):
@@ -78,6 +95,17 @@ class TestConvertFramesToMp4:
 
         with pytest.raises(RuntimeError, match="ffmpeg"):
             _convert_frames_to_mp4(frames, str(tmp_path / "thumbnail.mp4"))
+
+    def test_encoder_failure_keeps_the_existing_video(self, tmp_path):
+        output_path = tmp_path / "thumbnail.mp4"
+        output_path.write_bytes(b"existing thumbnail")
+        frames = [np.zeros((99, 99, 3), np.uint8) for _ in range(2)]
+
+        with pytest.raises(RuntimeError):
+            _convert_frames_to_mp4(frames, str(output_path))
+
+        assert output_path.read_bytes() == b"existing thumbnail"
+        assert os.listdir(tmp_path) == ["thumbnail.mp4"]
 
 
 def _dataset(photometric_interpretation: str, **elements) -> pydicom.Dataset:
