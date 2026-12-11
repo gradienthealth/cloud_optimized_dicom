@@ -14,6 +14,7 @@ from cloud_optimized_dicom.series_metadata import SeriesMetadata
 from cloud_optimized_dicom.tests.test_hashed_uids import example_hash_function
 from cloud_optimized_dicom.thumbnail import (
     DEFAULT_SIZE,
+    AllFramesBlankError,
     SeriesMissingPixelDataError,
     ThumbnailCoordConverter,
     _convert_frame_to_jpg,
@@ -148,6 +149,59 @@ def test_gen_monochrome2(
         [dicom_path], thumbnail_datastore_path, gcs_client
     )
     validate_thumbnail(thumbnail, cod_obj, expected_frame_count=1)
+
+
+def test_gen_without_pixel_representation(
+    gcs_client: storage.Client,
+    thumbnail_datastore_path: str,
+    test_data_dir: str,
+    tmp_path,
+):
+    """Some archives omit the type 1 Pixel Representation element"""
+    ds = pydicom.dcmread(os.path.join(test_data_dir, "monochrome2.dcm"))
+    del ds.PixelRepresentation
+    dicom_path = str(tmp_path / "no_pixel_representation.dcm")
+    ds.save_as(dicom_path)
+    cod_obj, thumbnail = ingest_and_generate_thumbnail(
+        [dicom_path], thumbnail_datastore_path, gcs_client
+    )
+    validate_thumbnail(thumbnail, cod_obj, expected_frame_count=1)
+
+
+def test_blank_frames_are_left_out(
+    gcs_client: storage.Client,
+    thumbnail_datastore_path: str,
+    test_data_dir: str,
+    tmp_path,
+):
+    source_path = os.path.join(test_data_dir, "monochrome2.dcm")
+    blank_path = _write_blank_copy(source_path, tmp_path, instance_number=2)
+    blank_uid = pydicom.dcmread(blank_path).SOPInstanceUID
+    source_uid = pydicom.dcmread(source_path).SOPInstanceUID
+
+    cod_obj, thumbnail = ingest_and_generate_thumbnail(
+        [source_path, blank_path], thumbnail_datastore_path, gcs_client
+    )
+
+    assert thumbnail.shape == (DEFAULT_SIZE, DEFAULT_SIZE, 3)
+    assert cod_obj.get_thumbnail(instance_uid=source_uid).shape == thumbnail.shape
+    assert cod_obj.get_thumbnail(instance_uid=blank_uid).shape[0] == 0
+
+
+def test_all_blank_series_raises(
+    gcs_client: storage.Client,
+    thumbnail_datastore_path: str,
+    test_data_dir: str,
+    tmp_path,
+):
+    blank_path = _write_blank_copy(
+        os.path.join(test_data_dir, "monochrome2.dcm"), tmp_path, instance_number=1
+    )
+
+    with pytest.raises(AllFramesBlankError):
+        ingest_and_generate_thumbnail(
+            [blank_path], thumbnail_datastore_path, gcs_client
+        )
 
 
 def test_gen_mp4_mixed_phot_interp(
@@ -433,3 +487,14 @@ def test_series_missing_pixel_data_error(
         # Clean up temporary file
         if os.path.exists(temp_dicom_path):
             os.remove(temp_dicom_path)
+
+
+def _write_blank_copy(source_path: str, directory, instance_number: int) -> str:
+    """Writes a copy of `source_path` with uniform pixels and a new instance UID."""
+    ds = pydicom.dcmread(source_path)
+    ds.PixelData = np.zeros_like(ds.pixel_array).tobytes()
+    ds.SOPInstanceUID = pydicom.uid.generate_uid()
+    ds.InstanceNumber = instance_number
+    path = str(directory / f"blank_{instance_number}.dcm")
+    ds.save_as(path)
+    return path

@@ -94,6 +94,8 @@ NUM_FILES_DELETED = _counter(__name__, "num_files_deleted")
 # thumbnail metrics
 THUMBNAIL_NAMESPACE = f"{NAMESPACE}:thumbnail"
 SERIES_MISSING_PIXEL_DATA = _counter(THUMBNAIL_NAMESPACE, "series_missing_pixel_data")
+SERIES_ALL_FRAMES_BLANK = _counter(THUMBNAIL_NAMESPACE, "series_all_frames_blank")
+THUMBNAIL_BLANK_FRAMES_SKIPPED = _counter(THUMBNAIL_NAMESPACE, "blank_frames_skipped")
 THUMBNAIL_SUCCESSES = _counter(THUMBNAIL_NAMESPACE, "thumbnail_successes")
 THUMBNAIL_FAILS = _counter(THUMBNAIL_NAMESPACE, "thumbnail_fails")
 THUMBNAIL_BYTES_PROCESSED = _counter(THUMBNAIL_NAMESPACE, "thumbnail_bytes_processed")
