@@ -122,6 +122,17 @@ class TestClearUnusedBits:
         with pytest.raises(ValueError, match="multi-sample"):
             clear_unused_bits(ds)
 
+    def test_compressed_8_bit_data_with_unused_bits_is_refused(self, tmp_path):
+        image = synthetic_image(
+            photometric="MONOCHROME2", bits_allocated=8, bits_stored=7
+        )
+        ds = pydicom.dcmread(
+            write_encoded_image(tmp_path / "mono8.dcm", RLELossless, image)
+        )
+
+        with pytest.raises(ValueError, match="8-bit"):
+            clear_unused_bits(ds)
+
 
 class TestInstanceClearUnusedBits:
     def test_cleared_instance_moves_to_a_new_file(self, tmp_path):

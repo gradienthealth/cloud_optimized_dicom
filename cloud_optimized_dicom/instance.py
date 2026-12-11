@@ -393,8 +393,9 @@ class Instance:
             Whether the pixel data changed.
 
         Raises:
-            ValueError: If the instance is remote or nested in a tar, or its
-                pixel data cannot be cleared.
+            ValueError: If the instance is remote or nested in a tar.
+            Exception: Whatever `unused_bits.clear_unused_bits` raises for
+                pixel data it cannot decode or rewrite.
         """
         if self.is_nested_in_tar or is_remote(self.dicom_uri):
             raise ValueError(

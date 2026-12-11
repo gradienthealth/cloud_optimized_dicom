@@ -46,8 +46,11 @@ def clear_unused_bits(ds: pydicom.Dataset) -> bool:
 
     Raises:
         ValueError: If compressed multi-sample pixel data needs rewriting,
-            which would change its colour encoding, or `BitsAllocated` is not
-            a whole number of bytes.
+            which would change its colour encoding; if compressed pixel data
+            allocates 8 bits; or if `BitsAllocated` is not a whole number of
+            bytes.
+        Exception: Whatever the decoder raises for compressed pixel data it
+            cannot decode.
     """
     bits_allocated = int(ds.BitsAllocated)
     bits_stored = int(ds.BitsStored)
@@ -59,23 +62,36 @@ def clear_unused_bits(ds: pydicom.Dataset) -> bool:
         )
     is_signed = int(ds.get("PixelRepresentation", 0)) == 1
     if ds.file_meta.TransferSyntaxUID.is_compressed:
-        return _clear_encapsulated(ds, bits_stored, is_signed)
+        return _clear_encapsulated(ds, bits_allocated, bits_stored, is_signed)
     return _clear_native(ds, bits_allocated, bits_stored, is_signed)
 
 
-def _clear_encapsulated(ds: pydicom.Dataset, bits_stored: int, is_signed: bool) -> bool:
+def _clear_encapsulated(
+    ds: pydicom.Dataset, bits_allocated: int, bits_stored: int, is_signed: bool
+) -> bool:
     """Rewrites compressed pixel data uncompressed when it holds unused bits."""
-    if not _may_hide_high_bits(ds) and not any(
-        _without_unused_bits(frame, bits_stored, is_signed) is None
-        for frame in _stored_frames(ds)
-    ):
+    if bits_allocated == 8:
+        # GDCM aborts the whole process, rather than raising, when it decodes
+        # 8-bit JPEG data with fewer bits stored.
+        raise ValueError("Cannot clear unused bits in compressed 8-bit pixel data")
+    if ds.file_meta.TransferSyntaxUID in _GDCM_DECODED_SYNTAXES:
+        # GDCM decodes these with the bits masked, so each frame's coded
+        # precision decides instead: one within `BitsStored` cannot hold them.
+        holds_unused_bits = _may_hide_high_bits(ds)
+    else:
+        holds_unused_bits = any(
+            _without_unused_bits(frame, bits_stored, is_signed) is None
+            for frame in _stored_frames(ds)
+        )
+    if not holds_unused_bits:
         return False
     if int(ds.get("SamplesPerPixel", 1)) > 1:
         raise ValueError(
             "Cannot clear unused bits in compressed multi-sample pixel data"
         )
-    frames = [_cleared(frame, bits_stored) for frame in _stored_frames(ds)]
-    pixels = np.stack(frames) if "NumberOfFrames" in ds else frames[0]
+    pixels = _cleared_frames(ds, bits_stored)
+    if "NumberOfFrames" not in ds:
+        pixels = pixels[0]
     for keyword in ("ExtendedOffsetTable", "ExtendedOffsetTableLengths"):
         if keyword in ds:
             del ds[keyword]
@@ -98,6 +114,18 @@ def _clear_native(
         return False
     ds.PixelData = cleared.astype(stored_dtype).tobytes()
     return True
+
+
+def _cleared_frames(ds: pydicom.Dataset, bits_stored: int) -> np.ndarray:
+    """Returns every decoded frame with its unused bits cleared, frames first."""
+    number_of_frames = int(ds.get("NumberOfFrames", 1) or 1)
+    pixels = None
+    for index, frame in enumerate(_stored_frames(ds)):
+        cleared = _cleared(frame, bits_stored)
+        if pixels is None:
+            pixels = np.empty((number_of_frames, *cleared.shape), cleared.dtype)
+        pixels[index] = cleared
+    return pixels
 
 
 def _cleared(samples: np.ndarray, bits_stored: int) -> np.ndarray:
