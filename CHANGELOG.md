@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.1](https://github.com/gradienthealth/cloud_optimized_dicom/compare/v2.3.0...v2.3.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **PROC-4686:** record each thumbnail frame's index in the thumbnail metadata ([#171](https://github.com/gradienthealth/cloud_optimized_dicom/issues/171)) ([cdcaccb](https://github.com/gradienthealth/cloud_optimized_dicom/commit/cdcaccba46ae04893d3bed277cf403cb169a43f9))
+
 ## [2.3.0](https://github.com/gradienthealth/cloud_optimized_dicom/compare/v2.2.0...v2.3.0) (2026-12-11)
 
 
