@@ -38,7 +38,6 @@ from cloud_optimized_dicom.thumbnail import (
     get_instance_thumbnail_slice,
 )
 from cloud_optimized_dicom.transcode import Verification
-from cloud_optimized_dicom.unused_bits import UnusedBits
 from cloud_optimized_dicom.utils import (
     generate_ptr_crc32c,
     is_remote,
@@ -419,7 +418,6 @@ class CODObject:
         compress: bool = True,
         dirty: bool = False,
         verification: Verification | str = Verification.PER_SERIES,
-        unused_bits: UnusedBits | str = UnusedBits.KEEP,
     ):
         """Append a list of instances to the COD object.
 
@@ -432,7 +430,6 @@ class CODObject:
             compress: bool - If `True`, re-encodes uncompressed and legacy lossless (JPEG Lossless, RLE) pixel data as JPEG2000Lossless during append; lossy and JPEG 2000 sources keep their encoding. See `Instance.compress`.
             dirty: bool - Must be `True` if the CODObject is "dirty" (i.e. `lock=False`).
             verification: Verification | str - How much of the re-encode is decoded back and checked: "off", "per-series" (default) or "full". See `transcode.Verification`.
-            unused_bits: UnusedBits | str - "keep" (default) stores pixel data bits above `BitsStored` as received; "clear" clears them first, so overlays hidden there do not reach the tar. An instance that cannot be cleared is an error. See `Instance.clear_unused_bits`.
         """
         if self.mode == "e":
             raise ValueError(
@@ -449,7 +446,6 @@ class CODObject:
             max_series_size=max_series_size,
             compress=compress,
             verification=verification,
-            unused_bits=unused_bits,
         )
 
     @public_method(write_only=True)

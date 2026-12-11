@@ -10,7 +10,6 @@ from cloud_optimized_dicom.errors import HintMismatchError
 from cloud_optimized_dicom.instance import Instance
 from cloud_optimized_dicom.series_metadata import SeriesMetadata
 from cloud_optimized_dicom.transcode import Verification, VerificationTracker
-from cloud_optimized_dicom.unused_bits import UnusedBits
 from cloud_optimized_dicom.utils import is_remote
 
 if TYPE_CHECKING:
@@ -51,7 +50,6 @@ def append(
     max_series_size: float = None,
     compress: bool = True,
     verification: Verification | str = Verification.PER_SERIES,
-    unused_bits: UnusedBits | str = UnusedBits.KEEP,
 ) -> AppendResult:
     """Append a list of instances to the COD object.
 
@@ -65,10 +63,6 @@ def append(
         compress (bool): whether `Instance.compress` runs on each new instance before it joins the tar
         verification (Verification | str): how much of the re-encode is
             decoded back and checked; see `transcode.Verification`.
-        unused_bits (UnusedBits | str): whether each new instance keeps the
-            pixel data bits above `BitsStored` ("keep") or has them cleared
-            before compression ("clear"); an instance that cannot be cleared
-            is an error. See `Instance.clear_unused_bits`.
     Returns: an AppendResult; a namedtuple with the following fields:
         new (list): list of new instances that were added successfully
         same (list): list of instances that were perfect duplicates of existing instances
@@ -76,7 +70,6 @@ def append(
         errors (list): list of instance, error tuples that occurred during the append process
     """
     verification = Verification(verification)
-    unused_bits = UnusedBits(unused_bits)
     append_result = AppendResult(new=[], same=[], conflict=[], errors=[])
     input_count = len(instances)
     # remove overlarge instances
@@ -114,7 +107,6 @@ def append(
         append_result,
         compress=compress,
         verification=verification,
-        unused_bits=unused_bits,
     )
     _count_instance_outcomes(input_count, append_result)
     metrics.TAR_SUCCESS_COUNTER.inc()
@@ -480,29 +472,12 @@ def _compress_instances(
     return compressed_instances, errors
 
 
-def _clear_unused_bits(
-    instances: list[Instance],
-) -> tuple[list[Instance], _InstanceErrors]:
-    """Clears each instance's unused pixel bits, recording any errors."""
-    cleared_instances: list[Instance] = []
-    errors: _InstanceErrors = []
-    for instance in instances:
-        try:
-            instance.clear_unused_bits()
-            cleared_instances.append(instance)
-        except Exception as e:
-            logger.exception(f"Error clearing unused bits: {instance}: {e}")
-            errors.append((instance, e))
-    return cleared_instances, errors
-
-
 def _handle_new(
     cod_object: "CODObject",
     new_state_changes: list[tuple[Instance, Optional[SeriesMetadata], Optional[str]]],
     append_result: AppendResult,
     compress: bool = True,
     verification: Verification = Verification.PER_SERIES,
-    unused_bits: UnusedBits = UnusedBits.KEEP,
 ) -> AppendResult:
     """
     Compress instances if specified; create/append to tar & upload; add to series metadata & upload.
@@ -513,9 +488,6 @@ def _handle_new(
     validated_instances, validation_errors = _validate_new_instances(
         [new for new, _, _ in new_state_changes]
     )
-    if unused_bits is UnusedBits.CLEAR:
-        validated_instances, clearing_errors = _clear_unused_bits(validated_instances)
-        validation_errors = validation_errors + clearing_errors
     # Step 2: compress instances (if specified)
     if compress:
         compressed_instances, compression_errors = _compress_instances(
