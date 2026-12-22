@@ -34,8 +34,10 @@ def _validate_frame_request(instance: Instance, requested_frames: list[int]):
     assert (
         instance.has_pixeldata
     ), f"Cannot fetch frames for instance {instance.dicom_uri} because it has no pixel data"
-    if hasattr(instance.metadata, "00280008"):
-        num_frames = instance.metadata["00280008"]["Value"][0]
+    # metadata is a DICOM JSON dict, so the frame count is looked up as a key
+    number_of_frames = instance.metadata.get("00280008", {}).get("Value")
+    if number_of_frames:
+        num_frames = number_of_frames[0]
     else:
         assert (
             len(requested_frames) == 1

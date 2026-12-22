@@ -6,9 +6,11 @@ from google.cloud import storage
 from cloud_optimized_dicom.dicomweb import (
     STUDY_LEVEL_TAGS,
     _get_series_uid_from_blob_iterator,
+    _validate_frame_request,
     handle_request,
     is_valid_uid,
 )
+from cloud_optimized_dicom.instance import Instance
 
 DICOMWEB_DATASTORE_PATH = "gs://siskin-172863-pacs/v1.0/dicomweb"
 
@@ -187,3 +189,47 @@ def test_non_metadata_requests_raise_error(
     )
     with pytest.raises(AssertionError):
         handle_request(request_uri, gcs_client)
+
+
+@pytest.fixture
+def multiframe_instance(test_data_dir: str) -> Instance:
+    """A local instance with NumberOfFrames = 78."""
+    return Instance(dicom_uri=os.path.join(test_data_dir, "ybr_rct_multiframe.dcm"))
+
+
+@pytest.fixture
+def untagged_instance(test_data_dir: str) -> Instance:
+    """A local single-frame instance with no NumberOfFrames tag."""
+    return Instance(dicom_uri=os.path.join(test_data_dir, "monochrome2.dcm"))
+
+
+@pytest.mark.parametrize("frame_indices", [[0], [1], [77], [0, 1, 77]])
+def test_validate_frame_request_multiframe(
+    multiframe_instance: Instance, frame_indices: list[int]
+):
+    """
+    Test that any frame (or set of frames) of a multiframe instance can be requested
+    """
+    _validate_frame_request(multiframe_instance, frame_indices)
+
+
+@pytest.mark.parametrize("frame_indices", [[78], [-1], [0, 78]])
+def test_validate_frame_request_multiframe_out_of_bounds(
+    multiframe_instance: Instance, frame_indices: list[int]
+):
+    """
+    Test that frames outside of a multiframe instance's frame count are rejected
+    """
+    with pytest.raises(AssertionError, match="out of bounds"):
+        _validate_frame_request(multiframe_instance, frame_indices)
+
+
+def test_validate_frame_request_no_frame_count(untagged_instance: Instance):
+    """
+    Test that an instance without a frame count is treated as having a single frame
+    """
+    _validate_frame_request(untagged_instance, [0])
+    with pytest.raises(AssertionError, match="out of bounds"):
+        _validate_frame_request(untagged_instance, [1])
+    with pytest.raises(AssertionError, match="no frame count"):
+        _validate_frame_request(untagged_instance, [0, 1])
