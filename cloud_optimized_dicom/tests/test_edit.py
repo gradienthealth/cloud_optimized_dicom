@@ -5,11 +5,13 @@ then reopens in mode='r' to verify the edits round-tripped correctly.
 """
 
 import os
+from pathlib import Path
 
 import pydicom
 import pytest
 from google.cloud import storage
 
+from cloud_optimized_dicom import __version__
 from cloud_optimized_dicom.errors import (
     CODObjectNotFoundError,
     EditSetChangedError,
@@ -120,3 +122,32 @@ def test_edit_mode_thumbnail_regen_on_pd_change(seeded_series: SeriesHandle):
 
     with seeded_series.open(mode="r") as cod:
         assert cod._get_metadata_field("thumbnail") is not None
+
+
+def test_header_exceptions_follow_an_append_and_an_edit(
+    fresh_series: SeriesHandle, series_files: list[str], tmp_path: Path
+):
+    """An append keeps an existing entry's list, and an edit rewrites it."""
+    invalid_path = tmp_path / "invalid.dcm"
+    with pydicom.config.disable_value_validation():
+        ds = pydicom.dcmread(series_files[0])
+        ds.StudyDescription = "x" * 66
+        ds.save_as(invalid_path)
+    uid = ds.SOPInstanceUID
+
+    with fresh_series.open(mode="w") as cod:
+        cod.append([Instance(dicom_uri=str(invalid_path))])
+    with fresh_series.open(mode="a") as cod:
+        cod.append([Instance(dicom_uri=series_files[1])])
+    entries = fresh_series.open(mode="r").get_metadata().to_dict()["cod"]["instances"]
+    assert len(entries) == 2
+    assert {entry["version"] for entry in entries.values()} == {__version__}
+    assert [r["path"] for r in entries[uid]["header_exceptions"]] == ["00081030"]
+
+    with fresh_series.open(mode="e") as cod:
+        path = cod.get_instance(uid).dicom_uri
+        ds = pydicom.dcmread(path)
+        ds.StudyDescription = "short"
+        ds.save_as(path)
+    edited = fresh_series.open(mode="r").get_instance(uid)
+    assert edited.to_cod_dict()["header_exceptions"] == []

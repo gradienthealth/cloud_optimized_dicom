@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -9,13 +10,14 @@ from typing import Callable, Optional
 
 import pydicom
 import pydicom.uid
-from pydicom.datadict import tag_for_keyword
 from ratarmountcore.mountsource.factory import open_mount_source as rmc_open
 from smart_open import open as smart_open
 
 import cloud_optimized_dicom.metrics as metrics
+from cloud_optimized_dicom import __version__
 from cloud_optimized_dicom.config import logger
 from cloud_optimized_dicom.custom_offset_tables import get_multiframe_offset_tables
+from cloud_optimized_dicom.header_json import extract_header_json
 from cloud_optimized_dicom.hints import Hints
 from cloud_optimized_dicom.instance_metadata import DicomMetadata
 from cloud_optimized_dicom.transcode import (
@@ -42,9 +44,14 @@ ZIP_IDENTIFIER = ".zip://"
 # Buffer size for streamed copies, so no instance is held whole
 _COPY_BUFFER_SIZE = 2**20
 
-_STUDY_INSTANCE_UID_TAG = f"{tag_for_keyword('StudyInstanceUID'):08X}"
-_SERIES_INSTANCE_UID_TAG = f"{tag_for_keyword('SeriesInstanceUID'):08X}"
-_SOP_INSTANCE_UID_TAG = f"{tag_for_keyword('SOPInstanceUID'):08X}"
+_RELEASE_PATTERN = re.compile(r"(\d+)\.\d+\.\d+")
+
+
+def _is_loadable_release(version: str) -> bool:
+    """Whether this release can load an entry that release `version` wrote."""
+    if not (match := _RELEASE_PATTERN.match(version)):
+        return False
+    return int(match[1]) <= int(_RELEASE_PATTERN.match(__version__)[1])
 
 
 @dataclass
@@ -70,6 +77,9 @@ class Instance:
     # private internal fields
     _temp_file_path: str = None
     _dicom_metadata: Optional[DicomMetadata] = None
+    # Both None on an entry written before 3.0.0, until its header is extracted
+    _header_exceptions: Optional[list[dict]] = None
+    _version: Optional[str] = None
     _custom_offset_tables: dict = None
     _diff_hash_dupe_paths: list[str] = field(default_factory=list)
     _modified_datetime: str = datetime.now().isoformat()
@@ -430,7 +440,8 @@ class Instance:
 
     def extract_metadata(self, output_uri: Optional[str] = None):
         """
-        Extract metadata from the instance, populating self._dicom_metadata and self._custom_offset_tables
+        Extract metadata from the instance, populating self._dicom_metadata,
+        self._header_exceptions, self._version and self._custom_offset_tables
         """
         # output_uri depends on the cod object that the instance is being appended to.
         # Specifically, the tar_uri, as well as whether the UIDs are hashed or not.
@@ -440,50 +451,16 @@ class Instance:
         if output_uri is None:
             output_uri = self.dicom_uri
         with self.open() as f:
-            with pydicom.dcmread(f, defer_size=1024) as ds:
-                # set custom offset tables
+            # Values are not deferred: every one is read below, and a deferred
+            # read would reopen the file each time.
+            with pydicom.dcmread(f) as ds:
+                # The header comes first because reading an element elsewhere
+                # would skip its validation.
+                header = extract_header_json(ds, f, output_uri)
                 self._custom_offset_tables = get_multiframe_offset_tables(ds)
-
-                # define custom bulk data handler to include the head 512 bytes of overlarge elements
-                def bulk_data_handler(el: pydicom.DataElement) -> str:
-                    """Given a bulk data element, return a dict containing this instance's output_uri
-                    and the head 512 bytes of the element"""
-                    # TODO would be nice to find a way to include the tail 512 bytes as well
-                    with self.open() as dcm_file:
-                        dcm_file.seek(el.file_tell)
-                        element_head = dcm_file.read(512)
-                    return {
-                        "uri": output_uri,
-                        "head": element_head.decode("utf-8", errors="replace"),
-                    }
-
-                # extract json dict using custom bulk data handler
-                # suppress_invalid_tags=True so that when bad tags are encountered, they are simply omitted
-                ds_dict = ds.to_json_dict(
-                    bulk_data_element_handler=bulk_data_handler,
-                    suppress_invalid_tags=True,
-                )
-                # make sure to include file_meta
-                ds_dict.update(
-                    ds.file_meta.to_json_dict(
-                        bulk_data_element_handler=bulk_data_handler
-                    )
-                )
-                self._backfill_missing_uids(ds_dict)
-                # populate self._dicom_metadata with uncompressed metadata
-                self._dicom_metadata = DicomMetadata(ds_dict)
-
-    def _backfill_missing_uids(self, ds_dict: dict) -> None:
-        """Reinsert critical UID tags dropped by `to_json_dict(suppress_invalid_tags=True)`
-        when values are non-conformant (e.g. leading-zero components, >64 chars)."""
-        uid_sources = {
-            _STUDY_INSTANCE_UID_TAG: self._study_uid,
-            _SERIES_INSTANCE_UID_TAG: self._series_uid,
-            _SOP_INSTANCE_UID_TAG: self._instance_uid,
-        }
-        for tag, cached_value in uid_sources.items():
-            if tag not in ds_dict and cached_value is not None:
-                ds_dict[tag] = {"vr": "UI", "Value": [cached_value]}
+        self._dicom_metadata = DicomMetadata(header.elements)
+        self._header_exceptions = header.exceptions
+        self._version = __version__
 
     def get_pixeldata_hash(self) -> str:
         """Returns the CRC32C of the `PixelData` value pydicom loads."""
@@ -641,6 +618,43 @@ class Instance:
             "modified_datetime": self._modified_datetime,
         }
 
+    def to_cod_dict(self) -> dict:
+        """Convert this instance to a dict under the rules its header was extracted with.
+
+        A header extracted by release 3.0.0 or later gives an entry with that
+        release as `version`. An older one gives a v2.0 entry.
+        """
+        cod_dict = self.to_cod_dict_v2()
+        if self._version is not None:
+            cod_dict["version"] = self._version
+            cod_dict["header_exceptions"] = self._header_exceptions
+        return cod_dict
+
+    @classmethod
+    def from_cod_dict(
+        cls, instance_dict: dict, uid_hash_func: Optional[Callable] = None
+    ) -> "Instance":
+        """Convert an instance entry of any supported version to an Instance.
+
+        Raises:
+            ValueError: If `version` is malformed, or is a release with a newer
+                major version than this one.
+        """
+        version = instance_dict.get("version")
+        # The first entries had the v1.0 layout and no version field.
+        if version in ("1.0", None):
+            return cls.from_cod_dict_v1(instance_dict, uid_hash_func=uid_hash_func)
+        if version == "2.0":
+            return cls.from_cod_dict_v2(instance_dict, uid_hash_func=uid_hash_func)
+        if not _is_loadable_release(version):
+            raise ValueError(
+                f"Unexpected COD metadata version: {version} (loading with {__version__})"
+            )
+        instance = cls._from_compressed_entry(instance_dict, uid_hash_func)
+        instance._version = version
+        instance._header_exceptions = instance_dict["header_exceptions"]
+        return instance
+
     @classmethod
     def from_cod_dict_v1(
         cls, instance_dict: dict, uid_hash_func: Optional[Callable] = None
@@ -683,6 +697,13 @@ class Instance:
         """Convert a COD Metadata v2.0 dict to an Instance."""
         if (found_version := instance_dict.get("version")) != "2.0":
             logger.warning(f"Expected version 2.0, but got {found_version}")
+        return cls._from_compressed_entry(instance_dict, uid_hash_func)
+
+    @classmethod
+    def _from_compressed_entry(
+        cls, instance_dict: dict, uid_hash_func: Optional[Callable]
+    ) -> "Instance":
+        """Loads the fields that v2.0 entries and later ones share."""
         byte_offsets = (
             instance_dict["headers"]["start_byte"],
             instance_dict["headers"]["end_byte"],

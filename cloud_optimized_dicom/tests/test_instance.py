@@ -99,11 +99,8 @@ def test_extract_metadata(local_instance_path: str, test_instance_uid: str):
     assert instance._custom_offset_tables == {}
 
 
-def test_extract_metadata_backfills_invalid_uid(local_instance_path: str):
-    """Non-conformant UIDs (e.g. leading-zero components, >64 chars) are
-    dropped by pydicom when `to_json_dict(suppress_invalid_tags=True)`
-    serializes under strict_reading. _backfill_missing_uids must reinsert
-    them from the cached Instance fields populated by validate()."""
+def test_extract_metadata_keeps_invalid_uids(local_instance_path: str):
+    """A UID that breaks the UI rules stays in the header JSON."""
     bad_study_uid = "1.2.840.01.2.3"  # leading zero component
     bad_series_uid = "1.2.840.10008.5.1.4.1.2.A"  # non-digit component
     bad_sop_uid = "1." + "2" * 70  # >64 chars
@@ -126,8 +123,6 @@ def test_extract_metadata_backfills_invalid_uid(local_instance_path: str):
             output_uri="gs://some_series.tar://instances/some_instance.dcm"
         )
 
-        # Without the backfill, these tags would be missing from the JSON
-        # dict because to_json_dict(suppress_invalid_tags=True) drops them.
         assert instance.metadata["0020000D"]["Value"][0] == bad_study_uid
         assert instance.metadata["0020000E"]["Value"][0] == bad_series_uid
         assert instance.metadata["00080018"]["Value"][0] == bad_sop_uid
