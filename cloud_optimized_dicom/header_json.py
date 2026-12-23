@@ -15,8 +15,8 @@ from typing import BinaryIO, Optional
 
 import pydicom
 import pydicom.config
-from pydicom.datadict import dictionary_VR
 from pydicom.dataelem import DataElement, RawDataElement
+from pydicom.hooks import raw_element_vr
 from pydicom.tag import BaseTag
 from pydicom.valuerep import AMBIGUOUS_VR, BYTES_VR, VR, validate_value
 
@@ -128,8 +128,12 @@ class _HeaderWriter:
         is_raw = isinstance(raw, RawDataElement)
         position = origin + (raw.value_tell if is_raw else raw.file_tell)
         element = _read_leniently(ds, raw.tag)
-        vr = _declared_vr(raw, element)
-        if is_raw and len(raw.value or b"") % _NUMBER_SIZES.get(vr, 1):
+        vr = _declared_vr(ds, raw, element)
+        if (
+            is_raw
+            and raw.tag not in PIXEL_DATA_TAGS
+            and len(raw.value or b"") % _NUMBER_SIZES.get(vr, 1)
+        ):
             # pydicom accepts a number of the wrong length, under another VR.
             element, is_invalid = None, True
         exception = {"path": path, "vr": _to_dicom_vr(vr), "reason": "invalid"}
@@ -310,25 +314,33 @@ def _holds_numbers(vr: str, values: list, original: bytes) -> bool:
 def _original_bytes(raw: RawDataElement | DataElement) -> bytes:
     if isinstance(raw, RawDataElement):
         return raw.value or b""
-    # Only a UID that dcmread converted gets here, and UIDs are ASCII.
+    # dcmread already converted this one: to UIDs, or to bytes if its length
+    # was wrong.
+    if isinstance(raw.value, bytes):
+        return raw.value
     uids = raw.value if raw.VM > 1 else [raw.value]
     return "\\".join(uids).encode("latin-1", errors="replace")
 
 
 def _declared_vr(
-    raw: RawDataElement | DataElement, element: Optional[DataElement]
+    ds: pydicom.Dataset,
+    raw: RawDataElement | DataElement,
+    element: Optional[DataElement],
 ) -> str:
     """Returns the VR the file gives, or else the one looked up for the tag."""
-    # pydicom gives a number of the wrong length the dictionary's VR, whatever
-    # the file says, so the converted element's VR comes second.
+    # pydicom gives a number of the wrong length the dictionary's VR, or UN on
+    # a private tag, so the converted element's VR comes second.
     if raw.VR not in (None, VR.UN):
         return raw.VR
-    if element is not None:
+    if element is not None and element.VR != VR.UN:
         return element.VR
+    found = {}
     try:
-        return dictionary_VR(raw.tag)
-    except KeyError:
+        raw_element_vr(raw, found, ds=ds)
+    except Exception:
+        # The lookup reads the private creator, which may be malformed.
         return VR.UN
+    return found["VR"]
 
 
 def _to_dicom_vr(vr: str) -> str:

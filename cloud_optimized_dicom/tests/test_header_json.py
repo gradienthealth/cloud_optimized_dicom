@@ -302,23 +302,63 @@ def test_private_number_of_a_wrong_length_is_listed(tmp_path: Path, length: int)
     assert instance._header_exceptions == [_invalid_record("00091001", "FL", value)]
 
 
+@pytest.mark.parametrize("is_implicit", [False, True])
+def test_private_number_is_listed_under_the_looked_up_vr(
+    tmp_path: Path, is_implicit: bool
+):
+    """pydicom's private dictionary calls this creator's tag FL."""
+    value = b"\1" * 6
+    instance = _extract(
+        tmp_path,
+        _element("00710010", "LO", b"AGFA-AG_HPState ", implicit=is_implicit)
+        + _element("00711020", "UN", value, implicit=is_implicit),
+        syntax=ImplicitVRLittleEndian if is_implicit else ExplicitVRLittleEndian,
+    )
+    assert instance._header_exceptions == [_invalid_record("00711020", "FL", value)]
+
+
+@pytest.mark.parametrize("value", [b"\1\2", b"\1\2\3\4\5\6"])
+def test_file_meta_group_length_of_a_wrong_length_is_listed(
+    tmp_path: Path, value: bytes
+):
+    path = _write_file(tmp_path, b"")
+    content = path.read_bytes()
+    # The group length is the first element: 8 bytes of header, 4 of value.
+    element = _element("00020000", "UL", value)
+    path.write_bytes(content[:132] + element + content[144:])
+    instance = _instance(path)
+    instance.extract_metadata(URI)
+    assert "00020000" not in instance.metadata
+    assert instance._header_exceptions == [_invalid_record("00020000", "UL", value)]
+
+
 def test_unreadable_sequence_is_listed_under_the_dictionary_vr(tmp_path: Path):
     instance = _extract(tmp_path, _element("00400275", "UN", b"\1" * 6))
     assert instance._header_exceptions == [_invalid_record("00400275", "SQ", b"\1" * 6)]
 
 
-def test_reading_waits_for_another_threads_validation_mode(tmp_path: Path):
-    """A UID with a leading zero cannot be read under strict validation."""
-    path = _write_file(tmp_path, b"", study_uid="1.2.01")
+@pytest.mark.parametrize("method", ["validate", "extract_metadata"])
+def test_reading_waits_for_another_threads_validation_mode(tmp_path: Path, method: str):
+    """Under strict validation, neither the UID nor the character set reads."""
+    path = _write_file(
+        tmp_path, _element("00080005", "CS", b"ISO_IR 999"), study_uid="1.2.01"
+    )
+    instance = Instance(dicom_uri=str(path))
     with ThreadPoolExecutor(1) as pool:
         with header_json.validation_mode_lock, pydicom.config.strict_reading():
-            future = pool.submit(Instance(dicom_uri=str(path)).validate)
+            future = pool.submit(getattr(instance, method))
             assert not wait([future], timeout=0.2).done
-        assert future.result(timeout=10)
+        future.result(timeout=10)
 
 
 def test_unreadable_pixel_data_is_not_listed(tmp_path: Path):
     instance = _extract(tmp_path, _element("7FE00010", "XX", b"ab" * 1000))
+    assert instance._header_exceptions == []
+
+
+def test_pixel_data_under_a_number_vr_keeps_its_pointer(tmp_path: Path):
+    instance = _extract(tmp_path, _element("7FE00010", "FL", b"ab" * 501))
+    assert "BulkDataURI" in instance.metadata["7FE00010"]
     assert instance._header_exceptions == []
 
 
