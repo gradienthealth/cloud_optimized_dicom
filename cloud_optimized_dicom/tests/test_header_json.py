@@ -8,7 +8,7 @@ import struct
 import sys
 import tarfile
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pydicom
@@ -23,6 +23,7 @@ from pydicom.uid import (
 )
 
 import cloud_optimized_dicom.instance as instance_module
+from cloud_optimized_dicom import header_json
 from cloud_optimized_dicom.instance import Instance
 from cloud_optimized_dicom.series_metadata import SeriesMetadata
 
@@ -56,6 +57,16 @@ UNFAITHFUL_CASES = {
         "FD",
         b"12",
     ),
+    "FD of a wrong length, on a tag the dictionary calls OW": (
+        "00281222",
+        "FD",
+        b"\1" * 12,
+    ),
+    "FD of a wrong length, on a tag the dictionary calls SQ": (
+        "00400275",
+        "FD",
+        b"\1\2\3\4",
+    ),
     "AT of a wrong length": ("00280009", "AT", b"\1\2\3\4\5\6"),
     "AT with half a tag left over": ("00280009", "AT", b"\1\2\3\4\5\6\7\10\11\12"),
     "DS too large for a float": ("00180050", "DS", b"1e400 "),
@@ -70,6 +81,7 @@ UNFAITHFUL_CASES = {
 MISSTATED_BY_2_3_1 = {
     "FD of a wrong length that reads as text",
     "FD of a wrong length, on a tag the dictionary calls US",
+    "FD of a wrong length, on a tag the dictionary calls OW",
     "AT with half a tag left over",
     "DS too large for a float",
 }
@@ -277,6 +289,32 @@ def test_pixel_data_keeps_its_pointer_and_is_not_listed(tmp_path: Path):
         "head": "ab" * 256,
     }
     assert instance._header_exceptions == []
+
+
+@pytest.mark.parametrize("length", [6, 1002])
+def test_private_number_of_a_wrong_length_is_listed(tmp_path: Path, length: int):
+    value = b"\1" * length
+    instance = _extract(
+        tmp_path,
+        _element("00090010", "LO", b"ACME") + _element("00091001", "FL", value),
+    )
+    assert "00091001" not in instance.metadata
+    assert instance._header_exceptions == [_invalid_record("00091001", "FL", value)]
+
+
+def test_unreadable_sequence_is_listed_under_the_dictionary_vr(tmp_path: Path):
+    instance = _extract(tmp_path, _element("00400275", "UN", b"\1" * 6))
+    assert instance._header_exceptions == [_invalid_record("00400275", "SQ", b"\1" * 6)]
+
+
+def test_reading_waits_for_another_threads_validation_mode(tmp_path: Path):
+    """A UID with a leading zero cannot be read under strict validation."""
+    path = _write_file(tmp_path, b"", study_uid="1.2.01")
+    with ThreadPoolExecutor(1) as pool:
+        with header_json.validation_mode_lock, pydicom.config.strict_reading():
+            future = pool.submit(Instance(dicom_uri=str(path)).validate)
+            assert not wait([future], timeout=0.2).done
+        assert future.result(timeout=10)
 
 
 def test_unreadable_pixel_data_is_not_listed(tmp_path: Path):

@@ -17,7 +17,7 @@ import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom import __version__
 from cloud_optimized_dicom.config import logger
 from cloud_optimized_dicom.custom_offset_tables import get_multiframe_offset_tables
-from cloud_optimized_dicom.header_json import extract_header_json
+from cloud_optimized_dicom.header_json import extract_header_json, validation_mode_lock
 from cloud_optimized_dicom.hints import Hints
 from cloud_optimized_dicom.instance_metadata import DicomMetadata
 from cloud_optimized_dicom.transcode import (
@@ -163,7 +163,7 @@ class Instance:
         with self.open() as f:
             # defer loading all tags (every tag is > 1 byte) bc we only need UIDs and pixeldata existence
             # stop_before_pixels=True cannot be used here bc it prevents us from checking for pixeldata existence
-            with pydicom.dcmread(f, defer_size=1) as ds:
+            with validation_mode_lock, pydicom.dcmread(f, defer_size=1) as ds:
                 self._instance_uid = getattr(ds, "SOPInstanceUID")
                 self._series_uid = getattr(ds, "SeriesInstanceUID")
                 self._study_uid = getattr(ds, "StudyInstanceUID")
@@ -453,7 +453,7 @@ class Instance:
         with self.open() as f:
             # Values are not deferred: every one is read below, and a deferred
             # read would reopen the file each time.
-            with pydicom.dcmread(f) as ds:
+            with validation_mode_lock, pydicom.dcmread(f) as ds:
                 # The header comes first because reading an element elsewhere
                 # would skip its validation.
                 header = extract_header_json(ds, f, output_uri)

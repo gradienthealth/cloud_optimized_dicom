@@ -33,9 +33,21 @@ _COMPARE_CHUNK_SIZE = 2**20
 # The VRs whose value the DICOM JSON Model writes as bytes.
 _BINARY_VRS = (BYTES_VR | AMBIGUOUS_VR) - {VR.US_SS}
 
-# pydicom's validation mode is global to the process, so two threads that
-# switch it would read each other's values under the wrong mode.
-_validation_mode_lock = threading.Lock()
+_NUMBER_SIZES = {
+    VR.US: 2,
+    VR.SS: 2,
+    VR.AT: 4,
+    VR.FL: 4,
+    VR.SL: 4,
+    VR.UL: 4,
+    VR.FD: 8,
+    VR.SV: 8,
+    VR.UV: 8,
+}
+
+# pydicom's validation mode is global to the process. While one thread has it
+# switched, a file read by another would be checked under the wrong mode.
+validation_mode_lock = threading.Lock()
 
 
 @dataclass
@@ -58,7 +70,7 @@ def extract_header_json(
 ) -> HeaderJson:
     """Converts `ds` and its File Meta Information to JSON.
 
-    Call this before anything reads an element of `ds`: pydicom checks a value
+    Hold `validation_mode_lock` during the call. Call this before anything reads an element of `ds`: pydicom checks a value
     only the first time it converts it.
 
     Args:
@@ -67,9 +79,8 @@ def extract_header_json(
         uri: URI of the file, written into the pointers.
     """
     writer = _HeaderWriter(file, uri)
-    with _validation_mode_lock:
-        elements = writer.write_dataset(ds)
-        elements.update(writer.write_dataset(ds.file_meta))
+    elements = writer.write_dataset(ds)
+    elements.update(writer.write_dataset(ds.file_meta))
     return HeaderJson(elements=elements, exceptions=writer.exceptions)
 
 
@@ -117,16 +128,16 @@ class _HeaderWriter:
         is_raw = isinstance(raw, RawDataElement)
         position = origin + (raw.value_tell if is_raw else raw.file_tell)
         element = _read_leniently(ds, raw.tag)
-        exception = {
-            "path": path,
-            "vr": _to_dicom_vr(_declared_vr(raw, element)),
-            "reason": "invalid",
-        }
+        vr = _declared_vr(raw, element)
+        if is_raw and len(raw.value or b"") % _NUMBER_SIZES.get(vr, 1):
+            # pydicom accepts a number of the wrong length, under another VR.
+            element, is_invalid = None, True
+        exception = {"path": path, "vr": _to_dicom_vr(vr), "reason": "invalid"}
         if is_invalid:
             # Listed before the elements nested in it, to keep file order.
             self._list(raw.tag, exception)
 
-        if element is not None and element.VR == VR.SQ:
+        if element is not None and isinstance(element.value, pydicom.Sequence):
             # pydicom parses a defined-length sequence from a copy of its
             # value, so positions inside it count from the value's start.
             item_origin = position if is_raw else origin
@@ -262,14 +273,7 @@ def _to_faithful_json(
     if element is None:
         return None
     if isinstance(element.value, bytes) and element.VR not in _BINARY_VRS:
-        # pydicom leaves a number of the wrong length as bytes, and its JSON
-        # conversion would parse those as text.
-        return None
-    if (
-        element.VR == VR.AT
-        and isinstance(raw, RawDataElement)
-        and len(_original_bytes(raw)) % 4
-    ):
+        # pydicom's JSON conversion would parse unconverted bytes as text.
         return None
     try:
         element_json = element.to_json_dict(None, _BASE64_INLINE_LIMIT)
@@ -317,7 +321,7 @@ def _declared_vr(
     """Returns the VR the file gives, or else the one looked up for the tag."""
     # pydicom gives a number of the wrong length the dictionary's VR, whatever
     # the file says, so the converted element's VR comes second.
-    if raw.VR is not None and (raw.VR != VR.UN or element is None):
+    if raw.VR not in (None, VR.UN):
         return raw.VR
     if element is not None:
         return element.VR
