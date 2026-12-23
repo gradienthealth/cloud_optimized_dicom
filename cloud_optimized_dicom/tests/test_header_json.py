@@ -5,8 +5,10 @@ import hashlib
 import io
 import json
 import struct
+import sys
 import tarfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pydicom
@@ -47,7 +49,29 @@ UNFAITHFUL_CASES = {
     "IS text": ("00200013", "IS", b"abc "),
     "IS that pydicom truncates": ("00200013", "IS", b"1.5 "),
     "FD of a wrong length": ("00189073", "FD", b"abcdef"),
+    "FD of a wrong length, over 768 bytes": ("00189073", "FD", b"\1" * 1004),
+    "FD of a wrong length that reads as text": ("00189073", "FD", b"1.50"),
+    "FD of a wrong length, on a tag the dictionary calls US": (
+        "00186024",
+        "FD",
+        b"12",
+    ),
     "AT of a wrong length": ("00280009", "AT", b"\1\2\3\4\5\6"),
+    "AT with half a tag left over": ("00280009", "AT", b"\1\2\3\4\5\6\7\10\11\12"),
+    "DS too large for a float": ("00180050", "DS", b"1e400 "),
+    "IS that a float comparison would pass": (
+        "00200013",
+        "IS",
+        b"9007199254740993.0",
+    ),
+}
+
+# The README names these as the exceptions to what 2.3.1 omitted.
+MISSTATED_BY_2_3_1 = {
+    "FD of a wrong length that reads as text",
+    "FD of a wrong length, on a tag the dictionary calls US",
+    "AT with half a tag left over",
+    "DS too large for a float",
 }
 
 
@@ -121,6 +145,58 @@ def test_invalid_private_creator_lists_its_elements_too(tmp_path: Path):
     )
     assert [r["path"] for r in instance._header_exceptions] == ["00190010", "0019100C"]
     assert {"00190010", "0019100C"} <= set(instance.metadata)
+
+
+def test_invalid_creator_of_an_empty_element_is_listed(tmp_path: Path):
+    """pydicom looks the creator up even to convert an empty element."""
+    instance = _extract(
+        tmp_path,
+        _element("00190010", "LO", b"S" * 70, implicit=True)
+        + _element("0019100C", "UN", b"", implicit=True),
+        syntax=ImplicitVRLittleEndian,
+    )
+    assert [r["path"] for r in instance._header_exceptions] == ["00190010", "0019100C"]
+
+
+@pytest.mark.parametrize("is_nested", [False, True])
+def test_empty_element_of_an_unknown_vr_is_listed(tmp_path: Path, is_nested: bool):
+    body = _element("00091001", "XX", b"")
+    path = "00091001"
+    if is_nested:
+        body, path = _sequence("00400275", [body]), "00400275/0/00091001"
+    instance = _extract(tmp_path, body)
+    assert instance._header_exceptions == [_invalid_record(path, "XX", b"")]
+
+
+def test_undecided_vr_is_written_as_un(tmp_path: Path):
+    """LUTData is US or OW, which only its missing descriptor could settle."""
+    instance = _extract(
+        tmp_path,
+        _element("00283006", "OW", b"\1\2\3\4", implicit=True),
+        syntax=ImplicitVRLittleEndian,
+    )
+    assert instance.metadata["00283006"] == {"vr": "UN", "InlineBinary": "AQIDBA=="}
+    assert instance._header_exceptions == [
+        _invalid_record("00283006", "UN", b"\1\2\3\4")
+    ]
+
+
+def test_threads_do_not_share_a_validation_mode(tmp_path: Path):
+    body = b"".join(
+        _element(f"0040{number:04X}", "SH", b"q" * 18) for number in range(0x9, 0x40)
+    )
+    path = _write_file(tmp_path, body)
+    settings = pydicom.config.settings
+    mode_before = settings._reading_validation_mode
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            counts = list(pool.map(lambda _: _count_exceptions(path), range(80)))
+    finally:
+        sys.setswitchinterval(interval)
+    assert set(counts) == {0x40 - 0x9}
+    assert settings._reading_validation_mode == mode_before
 
 
 @pytest.mark.parametrize("is_inner_undefined", [False, True])
@@ -203,11 +279,20 @@ def test_pixel_data_keeps_its_pointer_and_is_not_listed(tmp_path: Path):
     assert instance._header_exceptions == []
 
 
+def test_unreadable_pixel_data_is_not_listed(tmp_path: Path):
+    instance = _extract(tmp_path, _element("7FE00010", "XX", b"ab" * 1000))
+    assert instance._header_exceptions == []
+
+
 def test_list_shows_what_2_3_1_omitted(tmp_path: Path):
     """Applies the README's rule to the list and compares it with the old writer."""
     body = _element("00080005", "CS", b"ISO_IR 192")
     cases = [case[:3] for case in FAITHFUL_CASES.values()]
-    cases += list(UNFAITHFUL_CASES.values())
+    cases += [
+        case
+        for name, case in UNFAITHFUL_CASES.items()
+        if name not in MISSTATED_BY_2_3_1
+    ]
     by_tag = {tag: (tag, vr, value) for tag, vr, value in cases}
     by_tag["00280008"] = ("00280008", "IS", b"1.0 ")
     by_tag["00111010"] = ("00111010", "OB", b"\1" * 2000)
@@ -286,6 +371,12 @@ def _instance(path: Path) -> Instance:
     instance = Instance(dicom_uri=str(path))
     instance.validate()
     return instance
+
+
+def _count_exceptions(path: Path) -> int:
+    instance = Instance(dicom_uri=str(path))
+    instance.extract_metadata(URI)
+    return len(instance._header_exceptions)
 
 
 def _entry(instance: Instance) -> dict:
