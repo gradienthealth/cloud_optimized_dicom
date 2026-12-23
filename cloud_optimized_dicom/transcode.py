@@ -283,15 +283,15 @@ def _encapsulate(
 def _encode_frames(
     ds: pydicom.Dataset, target_photometric: str, *, decoder: _Decoder | None
 ) -> list[bytes] | TranscodeOutcome:
-    """Decodes and re-encodes every frame, checking each with `decoder`.
+    """Re-encodes every frame as JPEG 2000 Lossless.
 
-    A `decoder` of `None` skips the check.
+    Args:
+        decoder: Checks that each codestream decodes back to its source frame;
+            `None` skips the check.
 
-    Returns the codestreams, or the outcome that stopped the loop:
-    `PASSTHROUGH_HIGH_BITS` at a frame that uses bits above `BitsStored`,
-    `PASSTHROUGH_VERIFY_MISMATCH` at a frame that does not decode back, or
-    `PASSTHROUGH_NOT_SMALLER` once the encapsulated items reach the size of the
-    source pixel data.
+    Returns:
+        One codestream per frame, or the passthrough outcome of the first frame
+        that rules out re-encoding.
     """
     encoder = get_encoder(pydicom.uid.JPEG2000Lossless)
     options = as_pixel_options(ds)
@@ -302,13 +302,26 @@ def _encode_frames(
     decoding_plugin = (
         "gdcm" if ds.file_meta.TransferSyntaxUID in _GDCM_DECODED_SYNTAXES else ""
     )
+    # JPEG Lossless decodes to colour-by-pixel samples whatever
+    # `PlanarConfiguration` says (PS3.5 8.2), but pydicom reshapes by the tag,
+    # so a stale 1 scrambles the frame. pydicom's RLE decoders set their own
+    # value over this one.
+    decoding_overrides = {}
+    if (
+        ds.file_meta.TransferSyntaxUID.is_compressed
+        and options["samples_per_pixel"] > 1
+    ):
+        decoding_overrides["planar_configuration"] = 0
     # `raw=True` skips pydicom's YBR to RGB conversion, which rounds.
     # `correct_unused_bits=False` keeps the bits above `BitsStored` for
-    # `_without_unused_bits` to check. The clamp to `NumberOfFrames` drops the
-    # extra fragment groups pydicom yields for producers that write more items
-    # than frames.
+    # `_without_unused_bits` to check. pydicom can yield more frames than
+    # `NumberOfFrames` when the source has extra fragments, hence the `islice`.
     frames = iter_pixels(
-        ds, raw=True, decoding_plugin=decoding_plugin, correct_unused_bits=False
+        ds,
+        raw=True,
+        decoding_plugin=decoding_plugin,
+        correct_unused_bits=False,
+        **decoding_overrides,
     )
     bits_stored = int(ds.BitsStored)
     is_signed = int(ds.PixelRepresentation) == 1
