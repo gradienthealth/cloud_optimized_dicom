@@ -258,7 +258,6 @@ class DicomwebRequest:
         return cls.from_uri(request.strip())
 
 
-# public method to expose (really the only thing that should be used/imported)
 def handle_request(request: str, client: Union[storage.Client, BlobStore]) -> dict:
     """
     Handle a dicomweb request and return the response.

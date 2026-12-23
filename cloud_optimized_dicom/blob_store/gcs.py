@@ -117,7 +117,6 @@ class GcsBlobStore(BlobStore):
 
 
 def as_blob_store(client: Union[storage.Client, BlobStore]) -> BlobStore:
-    """Returns `client` if it is already a `BlobStore`, or a `GcsBlobStore` wrapping it."""
     if isinstance(client, BlobStore):
         return client
     return GcsBlobStore(client)

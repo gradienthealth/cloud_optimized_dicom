@@ -1,8 +1,4 @@
-"""Contract tests for `BlobStore`: the behaviour COD relies on from every store.
-
-Running them against `GcsBlobStore` and `FakeBlobStore` alike keeps the fake
-faithful to GCS.
-"""
+"""Tests of the `BlobStore` contract on GCS and the fake, and of `CODObject.append` on the fake."""
 
 import gzip
 import io
@@ -212,7 +208,6 @@ def test_append_fetches_remote_instances_from_the_series_store(
 def test_append_fetches_with_the_client_an_instance_brings(
     local_instance_path: str, monkeypatch: pytest.MonkeyPatch
 ):
-    """The series' store may not be able to read the instance's bucket."""
     source_client = object()
     clients_used = []
 

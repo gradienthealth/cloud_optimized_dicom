@@ -56,8 +56,7 @@ class CODObject:
 
     Parameters:
         datastore_path: str - The path to the datastore file for this series.
-        client: storage.Client | BlobStore - The GCS client to reach the datastore with, or a `BlobStore`
-            (such as `FakeBlobStore`) to use in its place.
+        client: storage.Client | BlobStore - The GCS client or `BlobStore` to reach the datastore through.
         study_uid: str - The study_uid of the series.
         series_uid: str - The series_uid of the series.
         mode: str - Access mode: "r" for read-only, "w" for write (overwrite), "a" for append, "e" for edit.
@@ -420,7 +419,7 @@ class CODObject:
             max_series_size: float - The maximum size of the series to append, in gb.
             delete_local_origin: bool - If `True`, delete the local origin of the instances after appending.
             compress: bool - If `True`, re-encodes uncompressed and legacy lossless (JPEG Lossless, RLE) pixel data as JPEG2000Lossless during append; lossy and JPEG 2000 sources keep their encoding. See `Instance.compress`.
-            dirty: bool - Must be `True` if the CODObject is "dirty" (i.e. `lock=False`).
+            dirty: bool - DEPRECATED. Has no effect.
             verification: Verification | str - How much of the re-encode is decoded back and checked: "off", "per-series" (default) or "full". See `transcode.Verification`.
         """
         if self.mode == "e":
@@ -429,8 +428,7 @@ class CODObject:
                 "Edit mode is for modifying existing instances in place, not adding new ones. "
                 "Use mode='a' or mode='w' to add instances."
             )
-        # Without a store or client of its own, a gs:// instance would be fetched
-        # from real GCS, so lend it this series' store for the append.
+        # A gs:// instance with no store or client of its own is fetched from real GCS.
         borrowers = (
             [
                 instance
@@ -455,7 +453,7 @@ class CODObject:
                 verification=verification,
             )
         finally:
-            # a store cannot be pickled, and instances must be
+            # An instance holding a store cannot be pickled.
             for instance in borrowers:
                 instance.blob_store = None
 
@@ -1006,7 +1004,7 @@ class CODObject:
 
         Args:
             uri: str - The URI of the CODObject.
-            client: storage.Client | BlobStore - The GCS client, or a `BlobStore` to use in its place.
+            client: storage.Client | BlobStore - The GCS client or `BlobStore` to reach the datastore through.
             mode: str - Access mode: "r" for read-only, "w" for write (overwrite), "a" for append, "e" for edit.
             hashed_uids: bool - Whether UIDs are hashed.
             create_if_missing: bool - Whether to create if missing.

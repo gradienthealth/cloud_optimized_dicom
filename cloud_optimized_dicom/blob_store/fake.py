@@ -26,13 +26,10 @@ class _StoredObject:
 
 
 class FakeBlobStore(BlobStore):
-    """In-memory `BlobStore` that behaves like GCS for the operations COD uses,
-    so COD runs with no network or credentials.
+    """In-memory `BlobStore` that needs no network, credentials, or existing bucket.
 
-    Any `gs://` URI works without creating its bucket first. Every write gets a
-    new generation, and `content_encoding="gzip"` objects are
-    decompressed on read, as GCS serves them. Writes and deletes are atomic
-    across threads, so a generation precondition admits one writer as GCS does.
+    Writes and deletes are atomic across threads, so only one of several
+    concurrent writers passes the same generation precondition.
     """
 
     def __init__(self):
@@ -95,11 +92,11 @@ class FakeBlobStore(BlobStore):
 
     def list_uris(self, prefix: str) -> Iterator[str]:
         _split_gcs_uri(prefix)
-        # list() copies the keys atomically, so a concurrent write cannot break this
+        # list() snapshots the keys, so a concurrent write cannot break the iteration
         yield from sorted(uri for uri in list(self._objects) if uri.startswith(prefix))
 
     def _find(self, uri: str) -> Optional[_StoredObject]:
-        _split_gcs_uri(uri)  # rejects the URIs GcsBlobStore rejects
+        _split_gcs_uri(uri)
         return self._objects.get(uri)
 
     def _get(self, uri: str) -> _StoredObject:
