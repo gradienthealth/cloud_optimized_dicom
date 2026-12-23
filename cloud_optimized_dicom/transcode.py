@@ -299,18 +299,12 @@ def _encode_frames(
     options["number_of_frames"] = 1
     if options["samples_per_pixel"] > 1:
         options["planar_configuration"] = 0
-    decoding_plugin = (
-        "gdcm" if ds.file_meta.TransferSyntaxUID in _GDCM_DECODED_SYNTAXES else ""
-    )
-    # JPEG Lossless decodes to colour-by-pixel samples whatever
-    # `PlanarConfiguration` says (PS3.5 8.2), but pydicom reshapes by the tag,
-    # so a stale 1 scrambles the frame. pydicom's RLE decoders set their own
-    # value over this one.
+    is_gdcm_decoded = ds.file_meta.TransferSyntaxUID in _GDCM_DECODED_SYNTAXES
+    decoding_plugin = "gdcm" if is_gdcm_decoded else ""
+    # JPEG Lossless decodes to colour-by-pixel samples, but pydicom reshapes
+    # them by `PlanarConfiguration`, so a stale 1 would scramble the frame.
     decoding_overrides = {}
-    if (
-        ds.file_meta.TransferSyntaxUID.is_compressed
-        and options["samples_per_pixel"] > 1
-    ):
+    if is_gdcm_decoded and options["samples_per_pixel"] > 1:
         decoding_overrides["planar_configuration"] = 0
     # `raw=True` skips pydicom's YBR to RGB conversion, which rounds.
     # `correct_unused_bits=False` keeps the bits above `BitsStored` for
