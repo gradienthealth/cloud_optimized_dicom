@@ -1,11 +1,13 @@
 import warnings
 
 import pytest
+from google.api_core.exceptions import PreconditionFailed
 from google.cloud import storage
 
 from cloud_optimized_dicom.cod_object import CODObject
 from cloud_optimized_dicom.errors import LockAcquisitionError, LockVerificationError
 from cloud_optimized_dicom.instance import Instance
+from cloud_optimized_dicom.locker import CODLocker
 from cloud_optimized_dicom.series_metadata import SeriesMetadata
 from cloud_optimized_dicom.utils import delete_uploaded_blobs
 
@@ -374,6 +376,73 @@ def test_override_stale_lock(
     # The lock should have been overridden and released
     assert not cod.blob_store.exists(cod._locker.lock_uri)
     # clean up any locks that might have been created
+    delete_uploaded_blobs(gcs_client, [datastore_path])
+
+
+def test_override_leaves_a_lock_taken_by_another_writer(
+    gcs_client: storage.Client,
+    datastore_path: str,
+    lock_study_uid: str,
+    lock_series_uid: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Two writers judge the same lock stale; the slower one must not delete the
+    lock the faster one has since taken."""
+    kwargs = dict(
+        client=gcs_client,
+        datastore_path=datastore_path,
+        study_uid=lock_study_uid,
+        series_uid=lock_series_uid,
+    )
+    probe = CODObject(mode="r", **kwargs)
+    store, lock_uri = probe.blob_store, CODLocker(probe).lock_uri
+    empty_lock = SeriesMetadata(
+        study_uid=lock_study_uid, series_uid=lock_series_uid, hashed_uids=False
+    ).to_gzipped_json()
+    store.upload_bytes(lock_uri, empty_lock, content_encoding="gzip")
+    parse_metadata = SeriesMetadata.from_bytes
+
+    def parse_then_lose_the_race(data, **parse_kwargs):
+        store.upload_bytes(lock_uri, b"other writer's lock")
+        return parse_metadata(data, **parse_kwargs)
+
+    monkeypatch.setattr(SeriesMetadata, "from_bytes", parse_then_lose_the_race)
+
+    with pytest.raises(LockAcquisitionError, match="CHANGED_DURING_OVERRIDE"):
+        CODObject(mode="w", empty_lock_override_age=0.00000001, **kwargs)
+
+    assert store.read_bytes(lock_uri) == b"other writer's lock"
+    delete_uploaded_blobs(gcs_client, [datastore_path])
+
+
+def test_release_leaves_a_lock_taken_by_another_writer(
+    gcs_client: storage.Client,
+    datastore_path: str,
+    lock_study_uid: str,
+    lock_series_uid: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A lock replaced between verification and deletion is not deleted"""
+    cod = CODObject(
+        client=gcs_client,
+        datastore_path=datastore_path,
+        study_uid=lock_study_uid,
+        series_uid=lock_series_uid,
+        mode="w",
+    )
+    locker = cod._locker
+    verify = locker.verify
+
+    def verify_then_lose_the_lock():
+        verify()
+        cod.blob_store.upload_bytes(locker.lock_uri, b"other writer's lock")
+
+    monkeypatch.setattr(locker, "verify", verify_then_lose_the_lock)
+
+    with pytest.raises(PreconditionFailed):
+        locker.release()
+
+    assert cod.blob_store.read_bytes(locker.lock_uri) == b"other writer's lock"
     delete_uploaded_blobs(gcs_client, [datastore_path])
 
 

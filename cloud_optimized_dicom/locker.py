@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from google.api_core.exceptions import PreconditionFailed
+from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from cloud_optimized_dicom.config import logger
 from cloud_optimized_dicom.errors import LockAcquisitionError, LockVerificationError
@@ -55,7 +55,14 @@ class CODLocker:
                     f"COD:LOCK:ACQUISITION_FAILED:CANNOT_OVERRIDE_NON_EMPTY_LOCK:{lock_uri} (instances: {len(lock_data.instances)})"
                 )
             # If we make it here, we can safely override the lock
-            blob_store.delete(lock_uri)
+            try:
+                blob_store.delete(
+                    lock_uri, if_generation_match=existing_lock.generation
+                )
+            except (NotFound, PreconditionFailed) as e:
+                raise LockAcquisitionError(
+                    f"COD:LOCK:ACQUISITION_FAILED:STALE_LOCK_CHANGED_DURING_OVERRIDE:{lock_uri} (generation: {existing_lock.generation})"
+                ) from e
             logger.warning(f"COD:LOCK:OVERRIDING_STALE_LOCK:{lock_uri}")
 
         # Step 1: fetch metadata
@@ -99,7 +106,10 @@ class CODLocker:
         except LockVerificationError as e:
             logger.critical(f"COD:LOCK:RELEASE:VERIFICATION_ERROR:{e}")
             raise e
-        self.cod_object.blob_store.delete(self.lock_uri)
+        # another writer may have replaced the lock since verify()
+        self.cod_object.blob_store.delete(
+            self.lock_uri, if_generation_match=self.cod_object.lock_generation
+        )
         self.cod_object.lock_generation = None
         logger.info(f"COD:LOCK:RELEASE:SUCCESS:{self.lock_uri}")
 
