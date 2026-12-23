@@ -18,7 +18,7 @@ def _get_series_uid_from_uris(uris: Iterator[str]) -> str:
     Raises:
         ValueError: if no URI has one.
     """
-    while uri := next(uris, None):
+    for uri in uris:
         if "/series/" not in uri:
             continue
         return _extract_from_uri(uri, "/series/").rstrip(".tar")

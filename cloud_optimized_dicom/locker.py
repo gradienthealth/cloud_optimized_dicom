@@ -48,14 +48,14 @@ class CODLocker:
                 raise LockAcquisitionError(
                     f"COD:LOCK:ACQUISITION_FAILED:LOCK_TOO_RECENT_TO_OVERRIDE:{lock_uri} (updated: {existing_lock.updated})"
                 )
-            # Attempt override -> check whether lock is empty
-            lock_data = SeriesMetadata.from_bytes(blob_store.read_bytes(lock_uri))
-            if len(lock_data.instances) > 0:
-                raise LockAcquisitionError(
-                    f"COD:LOCK:ACQUISITION_FAILED:CANNOT_OVERRIDE_NON_EMPTY_LOCK:{lock_uri} (instances: {len(lock_data.instances)})"
-                )
-            # If we make it here, we can safely override the lock
             try:
+                # Attempt override -> check whether lock is empty
+                lock_data = SeriesMetadata.from_bytes(blob_store.read_bytes(lock_uri))
+                if len(lock_data.instances) > 0:
+                    raise LockAcquisitionError(
+                        f"COD:LOCK:ACQUISITION_FAILED:CANNOT_OVERRIDE_NON_EMPTY_LOCK:{lock_uri} (instances: {len(lock_data.instances)})"
+                    )
+                # If we make it here, we can safely override the lock
                 blob_store.delete(
                     lock_uri, if_generation_match=existing_lock.generation
                 )
