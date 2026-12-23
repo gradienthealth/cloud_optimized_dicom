@@ -87,14 +87,17 @@ def test_dicomweb_with_gcs_client(
 
 
 def test_append_remote_instance_without_store(
-    blob_store: BlobStore, datastore_path: str, local_instance_path: str
+    gcs_client: storage.Client,
+    blob_store: BlobStore,
+    datastore_path: str,
+    local_instance_path: str,
 ):
     """A `gs://` instance with no `blob_store` is fetched through smart_open."""
     probe = Instance(dicom_uri=local_instance_path)
     source_uri = f"{datastore_path}/source/{probe.instance_uid()}.dcm"
     blob_store.upload_file(source_uri, local_instance_path)
     with CODObject(
-        client=blob_store,
+        client=gcs_client,
         datastore_path=datastore_path,
         study_uid=probe.study_uid(),
         series_uid=probe.series_uid(),
@@ -106,13 +109,13 @@ def test_append_remote_instance_without_store(
 
 
 def test_append_missing_remote_instance_without_store(
-    blob_store: BlobStore,
+    gcs_client: storage.Client,
     datastore_path: str,
     test_study_uid: str,
     test_series_uid: str,
 ):
     with CODObject(
-        client=blob_store,
+        client=gcs_client,
         datastore_path=datastore_path,
         study_uid=test_study_uid,
         series_uid=test_series_uid,
