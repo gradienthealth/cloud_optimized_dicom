@@ -69,13 +69,7 @@ class FakeBlobStore(BlobStore):
         if_generation_match: Optional[int] = None,
     ) -> BlobInfo:
         with self._write_lock:
-            if if_generation_match is not None:
-                current = self.stat(uri)
-                current_generation = 0 if current is None else current.generation
-                if current_generation != if_generation_match:
-                    raise PreconditionFailed(
-                        f"{uri} is at generation {current_generation}, not {if_generation_match}"
-                    )
+            self._check_generation(uri, if_generation_match)
             return self._put(uri, data, content_encoding, STANDARD_STORAGE_CLASS)
 
     def upload_file(
@@ -86,9 +80,10 @@ class FakeBlobStore(BlobStore):
         with self._write_lock:
             return self._put(uri, data, None, storage_class or STANDARD_STORAGE_CLASS)
 
-    def delete(self, uri: str) -> None:
+    def delete(self, uri: str, *, if_generation_match: Optional[int] = None) -> None:
         with self._write_lock:
             self._get(uri)
+            self._check_generation(uri, if_generation_match)
             del self._objects[uri]
 
     def list_uris(self, prefix: str) -> Iterator[str]:
@@ -98,6 +93,16 @@ class FakeBlobStore(BlobStore):
         if (stored := self._objects.get(uri)) is None:
             raise NotFound(f"No object at {uri}")
         return stored
+
+    def _check_generation(self, uri: str, if_generation_match: Optional[int]) -> None:
+        if if_generation_match is None:
+            return
+        stored = self._objects.get(uri)
+        current_generation = 0 if stored is None else stored.info.generation
+        if current_generation != if_generation_match:
+            raise PreconditionFailed(
+                f"{uri} is at generation {current_generation}, not {if_generation_match}"
+            )
 
     def _put(
         self,
