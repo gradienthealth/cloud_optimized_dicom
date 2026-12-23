@@ -119,6 +119,19 @@ def test_delete(store: BlobStore, prefix: str):
     assert not store.exists(uri)
 
 
+def test_delete_with_generation_precondition(store: BlobStore, prefix: str):
+    uri = f"{prefix}/.gradient.lock"
+    replaced = store.upload_bytes(uri, b"first")
+    current = store.upload_bytes(uri, b"second")
+
+    with pytest.raises(PreconditionFailed):
+        store.delete(uri, if_generation_match=replaced.generation)
+    assert store.read_bytes(uri) == b"second"
+
+    store.delete(uri, if_generation_match=current.generation)
+    assert not store.exists(uri)
+
+
 def test_list_uris_filters_by_prefix(store: BlobStore, prefix: str):
     store.upload_bytes(f"{prefix}/studies/a/series/1.tar", b"")
     store.upload_bytes(f"{prefix}/studies/a/series/2.tar", b"")

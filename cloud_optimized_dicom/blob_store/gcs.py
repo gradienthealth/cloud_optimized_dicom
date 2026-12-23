@@ -96,8 +96,10 @@ class GcsBlobStore(BlobStore):
         blob.upload_from_filename(path, retry=DEFAULT_RETRY)
         return _blob_info(blob)
 
-    def delete(self, uri: str) -> None:
-        self._blob(uri).delete(retry=DEFAULT_RETRY)
+    def delete(self, uri: str, *, if_generation_match: Optional[int] = None) -> None:
+        self._blob(uri).delete(
+            if_generation_match=if_generation_match, retry=DEFAULT_RETRY
+        )
 
     def list_uris(self, prefix: str) -> Iterator[str]:
         bucket_name, object_prefix = _split_gcs_uri(prefix)

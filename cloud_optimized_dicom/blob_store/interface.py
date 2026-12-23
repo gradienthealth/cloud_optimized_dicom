@@ -106,11 +106,15 @@ class BlobStore(ABC):
         """
 
     @abstractmethod
-    def delete(self, uri: str) -> None:
+    def delete(self, uri: str, *, if_generation_match: Optional[int] = None) -> None:
         """Deletes the object at `uri`.
+
+        `if_generation_match` makes the delete conditional on the current
+        object's generation, so an object written since is left alone.
 
         Raises:
             NotFound: if there is no object at `uri`.
+            PreconditionFailed: if `if_generation_match` does not match.
         """
 
     @abstractmethod
