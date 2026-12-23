@@ -17,6 +17,7 @@ import pydicom
 import pydicom.config
 from pydicom.dataelem import DataElement, RawDataElement
 from pydicom.hooks import raw_element_vr
+from pydicom.multival import MultiValue
 from pydicom.tag import BaseTag
 from pydicom.valuerep import AMBIGUOUS_VR, BYTES_VR, VR, validate_value
 
@@ -135,7 +136,9 @@ class _HeaderWriter:
             and len(raw.value or b"") % _NUMBER_SIZES.get(vr, 1)
         ):
             # pydicom accepts a number of the wrong length, under another VR.
-            element, is_invalid = None, True
+            is_invalid = True
+            if element is not None and not _is_large_binary(element):
+                element = None
         exception = {"path": path, "vr": _to_dicom_vr(vr), "reason": "invalid"}
         if is_invalid:
             # Listed before the elements nested in it, to keep file order.
@@ -318,8 +321,9 @@ def _original_bytes(raw: RawDataElement | DataElement) -> bytes:
     # was wrong.
     if isinstance(raw.value, bytes):
         return raw.value
-    uids = raw.value if raw.VM > 1 else [raw.value]
-    return "\\".join(uids).encode("latin-1", errors="replace")
+    values = raw.value if isinstance(raw.value, MultiValue) else [raw.value]
+    texts = ("" if value is None else str(value) for value in values)
+    return "\\".join(texts).encode("latin-1", errors="replace")
 
 
 def _declared_vr(

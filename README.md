@@ -259,7 +259,7 @@ An entry accounts for every header element. It has the v2.0 fields below, plus `
 
 `PixelData`, `FloatPixelData` and `DoubleFloatPixelData` are never listed.
 
-Releases before 3.0.0 omitted the top-level element of every `invalid` path, except in group `0002`, the study, series and SOP instance UIDs, and `NumberOfFrames` on an instance with pixel data. In rare cases they wrote a wrong value instead of omitting it: an `AT` or binary number of the wrong length, or a `DS` too large for a float. For a binary number of the wrong length on a private tag, the bytes they wrote are right and only the VR is lost.
+Releases before 3.0.0 omitted the top-level element of every `invalid` path, except in group `0002`, the study, series and SOP instance UIDs, and `NumberOfFrames` on an instance with pixel data. In rare cases they wrote a wrong value instead of omitting it: an `AT` or binary number of the wrong length, or a `DS` too large for a float. For a binary number of the wrong length on a private tag, or on one whose dictionary VR is binary, the bytes they wrote are right and only the VR is lost.
 
 Bytes that pydicom's parser skips are not accounted for in any release: all but the last copy of a repeated tag, whatever follows a misplaced delimiter, and fewer than 8 stray bytes at the end of an item or of the file.
 

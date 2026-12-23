@@ -291,9 +291,23 @@ def test_pixel_data_keeps_its_pointer_and_is_not_listed(tmp_path: Path):
     assert instance._header_exceptions == []
 
 
-@pytest.mark.parametrize("length", [6, 1002])
-def test_private_number_of_a_wrong_length_is_listed(tmp_path: Path, length: int):
-    value = b"\1" * length
+def test_large_private_number_of_a_wrong_length_keeps_a_pointer(tmp_path: Path):
+    """An UN value can be of any size, so its bytes stay out of the record."""
+    value = b"\1" * 100_002
+    instance = _extract(
+        tmp_path,
+        _element("00710010", "LO", b"AGFA-AG_HPState ")
+        + _element("00711020", "UN", value),
+    )
+    pointer = instance.metadata["00711020"]["BulkDataURI"]
+    assert pointer["sha256"] == hashlib.sha256(value).hexdigest()
+    assert instance._header_exceptions == [
+        {"path": "00711020", "vr": "FL", "reason": "invalid", "length": len(value)}
+    ]
+
+
+def test_private_number_of_a_wrong_length_is_listed(tmp_path: Path):
+    value = b"\1" * 6
     instance = _extract(
         tmp_path,
         _element("00090010", "LO", b"ACME") + _element("00091001", "FL", value),
@@ -317,19 +331,23 @@ def test_private_number_is_listed_under_the_looked_up_vr(
     assert instance._header_exceptions == [_invalid_record("00711020", "FL", value)]
 
 
-@pytest.mark.parametrize("value", [b"\1\2", b"\1\2\3\4\5\6"])
-def test_file_meta_group_length_of_a_wrong_length_is_listed(
-    tmp_path: Path, value: bytes
+@pytest.mark.parametrize(
+    "vr, value",
+    [("UL", b"\1\2"), ("UL", b"\1\2\3\4\5\6"), ("DS", b"1e400 ")],
+)
+def test_malformed_file_meta_group_length_is_listed(
+    tmp_path: Path, vr: str, value: bytes
 ):
     path = _write_file(tmp_path, b"")
     content = path.read_bytes()
     # The group length is the first element: 8 bytes of header, 4 of value.
-    element = _element("00020000", "UL", value)
+    element = _element("00020000", vr, value)
     path.write_bytes(content[:132] + element + content[144:])
     instance = _instance(path)
     instance.extract_metadata(URI)
     assert "00020000" not in instance.metadata
-    assert instance._header_exceptions == [_invalid_record("00020000", "UL", value)]
+    assert [record["path"] for record in instance._header_exceptions] == ["00020000"]
+    assert base64.b64decode(instance._header_exceptions[0]["raw"]) == value.strip()
 
 
 def test_unreadable_sequence_is_listed_under_the_dictionary_vr(tmp_path: Path):
