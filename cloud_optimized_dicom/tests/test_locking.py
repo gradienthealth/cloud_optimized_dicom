@@ -31,7 +31,6 @@ def test_mode_unspecified(
     lock_study_uid: str,
     lock_series_uid: str,
 ):
-    """Test that not specifying mode raises an error"""
     with pytest.raises(ValueError):
         CODObject(
             datastore_path=datastore_path,
@@ -47,7 +46,6 @@ def test_lock_immutability(
     lock_study_uid: str,
     lock_series_uid: str,
 ):
-    """Test that the lock flag is immutable"""
     with CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -90,7 +88,6 @@ def test_read_mode(
     lock_study_uid: str,
     lock_series_uid: str,
 ):
-    """Test that you can read metadata in read mode"""
     with CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -138,7 +135,6 @@ def test_read_mode_allows_reads(
     lock_study_uid: str,
     lock_series_uid: str,
 ):
-    """Test that mode='r' allows read operations without errors"""
     with CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -158,7 +154,6 @@ def test_deprecation_warning_for_dirty_param(
     lock_study_uid: str,
     lock_series_uid: str,
 ):
-    """Test that using dirty parameter emits a deprecation warning"""
     with CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -271,9 +266,7 @@ def test_lock_stolen_during_metadata_fetch(
                 mode="w",
             )
     finally:
-        # Restore the original method
         CODObject._get_metadata = original_get_metadata
-        # Clean up any locks that might have been created
         delete_uploaded_blobs(blob_store, [datastore_path])
 
 
@@ -325,7 +318,6 @@ def test_override_stale_lock(
     lock_study_uid: str,
     lock_series_uid: str,
 ):
-    """Test that we can override a stale lock"""
     # leave a hanging lock by causing a sync failure (tamper with lock generation)
     with pytest.raises(LockVerificationError):
         with CODObject(
@@ -436,7 +428,6 @@ def test_cannot_override_non_empty_lock(
     datastore_path: str,
     local_instance_path: str,
 ):
-    """Test that we cannot override a non-empty lock"""
     instance = Instance(dicom_uri=local_instance_path)
     # append an instance to the cod object so it exists in the datastore
     with CODObject(

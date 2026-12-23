@@ -1,15 +1,13 @@
 """Regenerates the legacy v1.0 series fixture beside this file.
 
-The fixture is a de-identified (hashed-UID) series of three synthetic images,
-written by COD as it was before metadata v2 (commit 9bc029d). Every pixel and
-tag is made up here; no real study goes into it. Tar headers and the index's
-record of the tar's file stats are normalized, so nothing about the machine or
-person that ran it goes in either.
+The fixture is a synthetic series with hashed UIDs, written by COD before
+metadata v2 (commit 9bc029d). Every pixel and tag is made up here; it must
+never be built from real data. Tar headers and the index's tar stats are
+normalized, so they hold nothing about the machine or person that ran this.
 
-Run it with a checkout of that commit on `PYTHONPATH`, the commit's
-`requirements.txt` installed, and GCP credentials that can write to the
-scratch bucket. It writes the series under a scratch prefix, downloads the
-tar, index and metadata next to this file, and deletes the prefix.
+Needs a checkout of that commit on `PYTHONPATH`, its `requirements.txt`
+installed, and GCP credentials that can write to `SCRATCH_PREFIX`. Whatever it
+writes there is deleted at the end.
 """
 
 import json
@@ -72,7 +70,6 @@ def _uid(*parts: str) -> str:
 
 
 def hash_uid(uid: str) -> str:
-    """The de-identification hash the fixture's series was written with."""
     return _uid("deid", uid)
 
 
@@ -114,8 +111,8 @@ def _synthetic_instance(index: int, study_uid: str, series_uid: str) -> pydicom.
 
 
 def _anonymize_index_tarstats(index_path: str):
-    """Zeroes the tar's file stats the index records, except `st_size`, which is
-    the only one ratarmountcore checks before trusting an index."""
+    """Zeroes the tar's file stats the index records, except `st_size`, which
+    ratarmountcore compares with the tar when it loads the index."""
     with sqlite3.connect(index_path) as db:
         (raw,) = db.execute(
             "SELECT value FROM metadata WHERE key = 'tarstats'"

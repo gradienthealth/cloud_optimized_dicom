@@ -62,8 +62,6 @@ def test_instance_belongs_to_cod_object(
     test_series_uid: str,
     test_instance_uid: str,
 ):
-    """Test validation of instance belonging to a cod_object"""
-    # create cod_object with original uids
     cod_object = CODObject(
         datastore_path=datastore_path,
         client=blob_store,
@@ -135,8 +133,6 @@ def test_cod_obj_metadata_hashed_uids(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """Test that cod_obj metadata hashed_uids property is correctly set"""
-    # append a DEID instance to a cod object
     cod_object = CODObject(
         datastore_path=datastore_path,
         client=blob_store,
@@ -175,7 +171,6 @@ def test_append_diff_hash_dupe_with_hashed_uids(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """Test that a diff hash dupe is detected with hashed uids"""
     cod_object = CODObject(
         datastore_path=datastore_path,
         client=blob_store,

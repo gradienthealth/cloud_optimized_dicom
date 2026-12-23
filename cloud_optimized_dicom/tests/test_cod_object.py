@@ -8,7 +8,6 @@ from cloud_optimized_dicom.utils import is_remote
 
 
 def test_properties(blob_store: BlobStore, datastore_path: str):
-    """Test tar_uri, metadata_uri, index_uri, and __str__"""
     cod_object = CODObject(
         datastore_path=datastore_path,
         client=blob_store,
@@ -36,7 +35,6 @@ def test_properties(blob_store: BlobStore, datastore_path: str):
 
 
 def test_validate_uids(blob_store: BlobStore, datastore_path: str):
-    """Test that COD instantiation fails if UIDs are not valid"""
     with pytest.raises(AssertionError):
         CODObject(
             datastore_path=datastore_path,
@@ -139,7 +137,6 @@ def test_instance_read_after_sync(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """Test that an instance can be read after a sync"""
     with CODObject(
         client=blob_store,
         datastore_path=datastore_path,

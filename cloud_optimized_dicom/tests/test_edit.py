@@ -88,7 +88,7 @@ def test_edit_mode_concurrent_lock(seeded_series: SeriesHandle):
 
 
 def _generate_thumbnail(handle: SeriesHandle) -> tuple[str, int]:
-    """Generate a thumbnail and return (uri, blob generation) for change detection."""
+    """Generate a thumbnail and return its (uri, blob generation)."""
     with handle.open(mode="a") as cod:
         cod.get_thumbnail(generate_if_missing=True)
         thumb_uri = cod._get_metadata_field("thumbnail")["uri"]

@@ -1,9 +1,8 @@
-"""Reads a de-identified series that COD wrote before metadata v2.
+"""Reads of a series that COD wrote before metadata v2.
 
-The fixture in `test_data/legacy_v1_series` (built by its `generate.py` from
-synthetic images) has v1.0 instance metadata, `deid_*` series keys, and an
-index from an older ratarmountcore. Datastores still hold series like it, so
-the current reader has to serve them.
+The synthetic fixture in `test_data/legacy_v1_series` (built by its
+`generate.py`) has v1.0 instance metadata, `deid_*` series keys, and an index
+from an older ratarmountcore.
 """
 
 import gzip
@@ -21,7 +20,6 @@ from cloud_optimized_dicom.dicomweb import STUDY_LEVEL_TAGS, handle_request
 
 LEGACY_DIR = os.path.join(os.path.dirname(__file__), "test_data", "legacy_v1_series")
 NUM_INSTANCES = 3
-# generate.py's synthetic images are 32x32, 16-bit, RLE Lossless
 ROWS = COLUMNS = 32
 RLE_SEGMENTS_PER_16_BIT_SAMPLE = 2
 
@@ -86,10 +84,8 @@ def test_legacy_metadata_loads(legacy_series: LegacySeries):
 
 
 def test_legacy_tar_matches_metadata_through_old_index(legacy_series: LegacySeries):
-    """integrity_check opens the tar through the old index and compares every
-    instance's crc32c with the v1.0 metadata. ratarmountcore deletes an index it
-    cannot load and rebuilds one in memory, so the downloaded index must still be
-    the committed one afterwards."""
+    """ratarmountcore deletes an index it cannot load and builds its own, so an
+    unchanged index file shows the old one was used."""
     with legacy_series.open() as cod:
         cod.integrity_check()
         with open(cod.index_file_path, "rb") as f:

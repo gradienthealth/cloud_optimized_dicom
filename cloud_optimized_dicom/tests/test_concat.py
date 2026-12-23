@@ -23,7 +23,6 @@ BUCKET_NAME = "siskin-172863-test-data"
 class ConcatPaths:
     output_uri: str
     playground_prefix: str
-    # file_uri -> the local file uploaded there by _upload_grouping
     sources: dict
     grouping_full: dict
     grouping_single: dict
@@ -40,8 +39,7 @@ def _enable_logging():
 
 @pytest.fixture(scope="module")
 def source_instances(series_dir: str) -> list[Instance]:
-    """The first three instances of the local series fixture, validated so their
-    uid, size and crc32c are known."""
+    """The first three instances of the local series fixture, validated."""
     paths = sorted(
         os.path.join(series_dir, f)
         for f in os.listdir(series_dir)
@@ -59,8 +57,7 @@ def concat_paths(
 ) -> ConcatPaths:
     """URIs and groupings for concat tests, namespaced per (run, worker).
 
-    Cleans the output and playground prefixes before yielding so each test
-    starts from a known-empty state.
+    Empties the output and playground prefixes.
     """
     playground = f"gs://{BUCKET_NAME}/{worker_namespace}/playground"
     output = f"gs://{BUCKET_NAME}/{worker_namespace}/concat-output"
@@ -131,7 +128,6 @@ def _assert_metadata_equal(a: SeriesMetadata, b: SeriesMetadata):
 
 
 def _assert_originals_deleted(blob_store: BlobStore, grouping: dict):
-    """assert the source files a grouping was ingested from no longer exist"""
     for file in grouping["files"]:
         assert not blob_store.exists(file["file_uri"]), file["file_uri"]
 
@@ -142,7 +138,7 @@ def run_group(
     grouping: dict,
     dryrun: bool = False,
 ) -> CODObject:
-    """Upload a series, confirm it uploaded, confirm it deleted original"""
+    """Append and sync `grouping`, then delete its source files unless `dryrun`."""
     _upload_grouping(blob_store, concat_paths, grouping)
     codobj_instance_pairs = query_result_to_codobjects(
         blob_store, grouping, concat_paths.output_uri, validate_datastore_path=False
@@ -152,7 +148,6 @@ def run_group(
     new, same, conflict, errors = cod_obj.append(instances)
     cod_obj._sync()
     assert len(errors) == 0
-    # confirm blobs that should exist, exist
     assert blob_store.exists(cod_obj.tar_uri), f"{cod_obj.tar_uri} does not exist"
     assert blob_store.exists(
         cod_obj.metadata_uri
@@ -168,7 +163,6 @@ def test_single_instance(
     blob_store: BlobStore,
     concat_paths: ConcatPaths,
 ):
-    """Upload single instance series, confirm it uploaded, confirm it deleted originals"""
     config.debug()
     with run_group(
         blob_store,
@@ -182,7 +176,7 @@ def test_pipeline_and_check_offsets(
     blob_store: BlobStore,
     concat_paths: ConcatPaths,
 ):
-    """Upload a 3-instance series, confirm it uploaded, confirm you can read instance from tar using byte offsets"""
+    """Each instance can be read from the tar at its recorded byte offsets."""
     with run_group(
         blob_store,
         concat_paths,
@@ -201,40 +195,28 @@ def test_dupe_instance(
     blob_store: BlobStore,
     concat_paths: ConcatPaths,
 ):
-    """
-    Given instanceA, instanceB, and instanceC in a series,
-    upload all 3 in one run and confirm the result is the same as when they
-    are uploaded in 2 steps [instanceA, instanceB]; [instanceB, instanceC]
-    """
-    # get expected result of full upload
+    """Appending [A, B] then [B, C] gives metadata equivalent to appending [A, B, C]."""
     with run_group(
         blob_store,
         concat_paths,
         concat_paths.grouping_full,
     ) as cod_obj:
         metadata = _read_metadata(blob_store, cod_obj)
-    # wipe GCS
     delete_uploaded_blobs(
         blob_store, [concat_paths.output_uri, concat_paths.playground_prefix]
     )
-    # copy & upload first partial series
     with run_group(
         blob_store,
         concat_paths,
         concat_paths.grouping_first_two,
     ) as cod_obj_first_two:
         pass
-    # copy & upload second partial series
     with run_group(
         blob_store,
         concat_paths,
         concat_paths.grouping_last_two,
     ) as cod_obj_last_two:
-        # download duped bytes
-        # duped_content = tar_blob.download_as_bytes()
         duped_metadata = _read_metadata(blob_store, cod_obj_last_two)
-        # results are assumed to be identical if they are the same size and have equivalent metadata
-        # self.assertEqual(len(upload_content), len(duped_content))
     _assert_metadata_equal(metadata, duped_metadata)
 
 
@@ -243,15 +225,13 @@ def test_dupe_group(
     concat_paths: ConcatPaths,
     caplog,
 ):
-    """Upload the same group twice, confirm that instances were not fetched in second tar attempt"""
-    # Run a standard upload
+    """Appending the same group again skips every instance as a same-hash duplicate."""
     with run_group(
         blob_store,
         concat_paths,
         concat_paths.grouping_full,
     ) as cod_obj_full:
         pass
-    # upload again, expecting 3 logs with "SKIP:DUPE_INSTANCE:SAME_HASH"
     with caplog.at_level(logging.INFO):
         with run_group(
             blob_store,
@@ -283,17 +263,11 @@ def test_diff_hash(
     concat_paths: ConcatPaths,
     test_data_dir: str,
 ):
-    """
-    Upload an instance and test what happens when a different version
-    of that same instance (same id, different hash) is uploaded subsequently.
-    We would expect to see this second version NOT DELETED (flagged for manual_review).
-    """
+    """A second version of an instance is recorded as a dupe, not added to the tar."""
     dcm_path = os.path.join(test_data_dir, "monochrome2.dcm")
-    # upload a version of the dicom
     v1_uri = f"{concat_paths.playground_prefix}/version1.dcm"
     v2_uri = f"{concat_paths.playground_prefix}/version2.dcm"
     v1_blob = blob_store.upload_file(v1_uri, dcm_path)
-    # change something (cause hash mismatch)
     ds = pydicom.dcmread(dcm_path)
     study_uid = getattr(ds, "StudyInstanceUID")
     series_uid = getattr(ds, "SeriesInstanceUID")
@@ -303,7 +277,6 @@ def test_diff_hash(
         ds.save_as(temp_file.name)
         v2_blob = blob_store.upload_file(v2_uri, temp_file.name)
 
-    # blobs should have different hashes
     assert v1_blob.crc32c != v2_blob.crc32c
 
     with CODObject(
@@ -323,19 +296,15 @@ def test_diff_hash(
             hints=Hints(instance_uid=instance_uid),
             blob_store=blob_store,
         )
-        # append v1 and sync
         cod_obj.append([instance_v1])
         cod_obj._sync()
         assert blob_store.exists(cod_obj.metadata_uri)
-        # append v2 and sync
         cod_obj.append([instance_v2])
         # metadata should be desynced (diff hash dupe found), but tar should be synced
         assert not cod_obj._metadata_synced
         assert cod_obj._tar_synced
         cod_obj._sync()
-        # file should still exist; deletion should be skipped due to same instance diff hash
         assert blob_store.exists(v2_uri)
-        # download the metadata and confirm diff hash duplicate was logged
         duped_metadata = _read_metadata(blob_store, cod_obj)
         populated_dupe_list = duped_metadata.instances.get(
             instance_v1.instance_uid(trust_hints_if_available=True)
@@ -349,17 +318,12 @@ def test_diff_hash_pixeldata(
     concat_paths: ConcatPaths,
     test_data_dir: str,
 ):
-    """
-    Upload an instance and test what happens when a different version
-    of that same instance (same id, different hash - PIXELDATA) is uploaded subsequently.
-    We would expect to see this second version NOT DELETED (flagged for manual_review).
-    """
+    """A version whose pixel data differs is still recorded as a dupe with
+    `treat_metadata_diffs_as_same`."""
     dcm_path = os.path.join(test_data_dir, "monochrome1.dcm")
-    # upload a version of the dicom
     v1_uri = f"{concat_paths.playground_prefix}/version1.dcm"
     v2_uri = f"{concat_paths.playground_prefix}/version2.dcm"
     v1_blob = blob_store.upload_file(v1_uri, dcm_path)
-    # load ds & cause hash mismatch in pixel data
     ds = pydicom.dcmread(dcm_path)
     study_uid = getattr(ds, "StudyInstanceUID")
     series_uid = getattr(ds, "SeriesInstanceUID")
@@ -372,7 +336,6 @@ def test_diff_hash_pixeldata(
         ds.save_as(temp_file.name)
         v2_blob = blob_store.upload_file(v2_uri, temp_file.name)
 
-    # blobs should have different hashes
     assert v1_blob.crc32c != v2_blob.crc32c
 
     with CODObject(
@@ -384,18 +347,14 @@ def test_diff_hash_pixeldata(
     ) as cod_obj:
         instance_v1 = Instance(v1_uri, blob_store=blob_store)
         instance_v2 = Instance(v2_uri, blob_store=blob_store)
-        # append v1 and sync
         cod_obj.append([instance_v1])
         cod_obj._sync()
-        # append v2 and sync
         cod_obj.append([instance_v2], treat_metadata_diffs_as_same=True)
         # metadata should be desynced (diff hash dupe found), but tar should be synced
         assert not cod_obj._metadata_synced
         assert cod_obj._tar_synced
         cod_obj._sync()
-        # file should still exist; deletion should be skipped due to same instance diff hash
         assert blob_store.exists(v2_uri)
-        # download the metadata and confirm diff hash duplicate was logged
         duped_metadata = _read_metadata(blob_store, cod_obj)
         populated_dupe_list = duped_metadata.instances.get(
             instance_v1.instance_uid(trust_hints_if_available=True)
@@ -408,13 +367,7 @@ def test_repeat_in_input(
     blob_store: BlobStore,
     concat_paths: ConcatPaths,
 ):
-    """
-    Test behavior when the same instance is supplied multiple times.
-    We expect the duplicate(s) to get skipped.
-    Tests two scenarios:
-     - duplicates & singles: [instanceA, instanceB, instanceB]
-     - only duplicates: [instanceA, instanceA]
-    """
+    """An instance supplied twice in one append is added once."""
     _upload_grouping(blob_store, concat_paths, concat_paths.grouping_including_dupe)
     codobj_instance_pairs = query_result_to_codobjects(
         blob_store,
@@ -435,8 +388,7 @@ def test_error_overlarge_instances(
     blob_store: BlobStore,
     concat_paths: ConcatPaths,
 ):
-    """Expect instances to be skipped if they are too large"""
-    # set max size to 100 bytes; pipeline should raise ValueError
+    """Instances over the size limit are returned as errors."""
     _upload_grouping(blob_store, concat_paths, concat_paths.grouping_full)
     codobj_instance_pairs = query_result_to_codobjects(
         blob_store,
@@ -459,7 +411,6 @@ def test_error_overlarge_series(
     blob_store: BlobStore,
     concat_paths: ConcatPaths,
 ):
-    """Expect a ValueError if series is too large"""
     codobj_instance_pairs = query_result_to_codobjects(
         blob_store,
         concat_paths.grouping_full,

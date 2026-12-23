@@ -1,7 +1,7 @@
-"""Paths production callers take that no `BlobStore` stands in for: passing a raw
-`storage.Client`, and remote instances with no `blob_store` of their own, which
-COD fetches through smart_open and deletes through `transport_params["client"]`.
-They need real GCS, so they run only when `ONLINE`.
+"""COD given a raw `storage.Client`, and remote instances with no `blob_store`.
+
+No `BlobStore` can stand in for either, so these need real GCS and run only when
+`ONLINE`.
 """
 
 import os

@@ -71,7 +71,7 @@ with CODObject(client=store, datastore_path="gs://any-bucket/datastore", study_u
     cod.append([Instance(dicom_uri="local/file.dcm")])
 assert store.exists(cod.metadata_uri)
 ```
-`append()` fetches `gs://` instances from that store. To fetch one on its own, pass it the store: `Instance(dicom_uri="gs://...", blob_store=store)`.
+`append()` fetches `gs://` instances from that store unless they have their own store or client. To fetch one on its own, pass it the store: `Instance(dicom_uri="gs://...", blob_store=store)`.
 
 ## Project Structure
 

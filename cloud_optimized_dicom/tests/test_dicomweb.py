@@ -70,27 +70,18 @@ def _series_uri(series: SeriesHandle) -> str:
 
 
 def test_get_study(seeded_series: SeriesHandle):
-    """
-    Test retrieving the metadata for a study
-    """
     study_uri = os.path.join(
         seeded_series.datastore_path, "studies", seeded_series.study_uid, "metadata"
     )
     result = handle_request(study_uri, seeded_series.client)
-    # we expect a dictionary of metadata
     assert isinstance(result, dict)
-    # expect all study level tags to be present, and not None
     for tag in STUDY_LEVEL_TAGS:
         assert result[tag]["Value"][0] is not None
 
 
 def test_get_series(seeded_series: SeriesHandle):
-    """
-    Test retrieving the metadata for a series
-    """
     series_uri = os.path.join(_series_uri(seeded_series), "metadata")
     result = handle_request(series_uri, seeded_series.client)
-    # we expect a list of instance metadata dictionaries, one per seeded instance
     assert isinstance(result, list)
     assert len(result) == 2
     for instance in result:
@@ -98,27 +89,19 @@ def test_get_series(seeded_series: SeriesHandle):
 
 
 def test_get_instance(seeded_series: SeriesHandle, instance_uid: str):
-    """
-    Test retrieving the metadata for an instance
-    """
     instance_uri = os.path.join(
         _series_uri(seeded_series), "instances", instance_uid, "metadata"
     )
     result = handle_request(instance_uri, seeded_series.client)
-    # we expect a dictionary of metadata
     assert isinstance(result, dict)
     assert result["00080018"]["Value"][0] == instance_uid
 
 
 def test_get_single_frame(seeded_series: SeriesHandle, instance_uid: str):
-    """
-    Test retrieving a single frame from an instance
-    """
     frame_uri = os.path.join(
         _series_uri(seeded_series), "instances", instance_uid, "frames", "1"
     )
     result = handle_request(frame_uri, seeded_series.client)
-    # we expect a non-empty list of bytes
     assert isinstance(result, list)
     assert len(result) == 1
     assert isinstance(result[0], bytes)
@@ -126,9 +109,6 @@ def test_get_single_frame(seeded_series: SeriesHandle, instance_uid: str):
 
 
 def test_get_too_many_frames_errors(seeded_series: SeriesHandle, instance_uid: str):
-    """
-    Test retrieving multiple frames from an instance with only one frame raises an error
-    """
     frame_uri = os.path.join(
         _series_uri(seeded_series), "instances", instance_uid, "frames", "1,2"
     )
@@ -139,9 +119,6 @@ def test_get_too_many_frames_errors(seeded_series: SeriesHandle, instance_uid: s
 def test_non_metadata_requests_raise_error(
     seeded_series: SeriesHandle, instance_uid: str
 ):
-    """
-    Test that non-metadata requests raise an error
-    """
     request_uri = os.path.join(_series_uri(seeded_series), "instances", instance_uid)
     with pytest.raises(AssertionError):
         handle_request(request_uri, seeded_series.client)
@@ -150,8 +127,6 @@ def test_non_metadata_requests_raise_error(
 def test_series_uid_lookup_ignores_series_segment_above_study(
     blob_store: BlobStore, datastore_path: str
 ):
-    """A datastore path with its own `/series/` segment must not be mistaken for
-    the series under the study."""
     datastore = f"{datastore_path}/series/nested"
     study_uid, series_uid = "1.2.3.4", "5.6.7.8"
     blob_store.upload_bytes(

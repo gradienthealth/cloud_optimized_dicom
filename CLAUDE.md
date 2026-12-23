@@ -73,9 +73,10 @@ Config lives in `release-please-config.json` and `.release-please-manifest.json`
 **BlobStore** (`blob_store/`)
 - ABC for the object storage COD reads and writes through, addressed by URI (`interface.py`)
 - `GcsBlobStore` (`gcs.py`) wraps `google-cloud-storage`; `FakeBlobStore` (`fake.py`) is an in-memory stand-in for offline tests, shipped in the package so downstream repos can use it too
-- Both raise `google.api_core` `NotFound` / `PreconditionFailed`, so existing `except NotFound` callers work against either
+- Both raise `google.api_core` `NotFound` / `PreconditionFailed`
 - `tests/test_blob_store.py` holds the contract both implementations must pass; extend it when the fake needs a new GCS behaviour
-- `Instance.blob_store` is optional: set, a remote instance is fetched and its `gs://` dependencies deleted through it; unset, `transport_params` and smart_open are used as before
+- `Instance.blob_store` is optional: set, a `gs://` instance is fetched and its `gs://` dependencies deleted through it; unset, it is fetched with smart_open and `transport_params`, and its dependencies deleted with `transport_params["client"]`
+- A `CODObject` given a `BlobStore` lends it, for the duration of `append()`, to instances with no store or client of their own
 
 **Instance** (`instance.py`)
 - Represents a single DICOM file

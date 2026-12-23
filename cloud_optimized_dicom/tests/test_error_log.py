@@ -33,9 +33,7 @@ def test_error_log_upload(blob_store: BlobStore, error_log_datastore_path: str):
     except Exception:
         cod_obj.upload_error_log(traceback.format_exc())
 
-    # error log should exist
     assert blob_store.exists(cod_obj.error_log_uri)
-    # error log should contain the error message
     assert "test error" in blob_store.read_bytes(cod_obj.error_log_uri).decode("utf-8")
     assert not cod_obj.blob_store.exists(cod_obj._locker.lock_uri)
 
@@ -43,8 +41,6 @@ def test_error_log_upload(blob_store: BlobStore, error_log_datastore_path: str):
 def test_error_existence_bricks_cod_object_initialization(
     blob_store: BlobStore, error_log_datastore_path: str
 ):
-    """Test that the error log bricks CODObject initialization"""
-    # Create the error log
     with CODObject(
         datastore_path=error_log_datastore_path,
         client=blob_store,
@@ -67,8 +63,6 @@ def test_error_existence_bricks_cod_object_initialization(
 
 
 def test_error_log_override(blob_store: BlobStore, error_log_datastore_path: str):
-    """Test that the error log can be overridden"""
-    # Create the error log
     with CODObject(
         datastore_path=error_log_datastore_path,
         client=blob_store,
@@ -78,7 +72,6 @@ def test_error_log_override(blob_store: BlobStore, error_log_datastore_path: str
     ) as cod_obj:
         cod_obj.upload_error_log("test error")
 
-    # override the error log
     with CODObject(
         datastore_path=error_log_datastore_path,
         client=blob_store,

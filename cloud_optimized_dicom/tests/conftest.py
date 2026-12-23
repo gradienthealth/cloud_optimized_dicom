@@ -18,8 +18,6 @@ from cloud_optimized_dicom.utils import delete_uploaded_blobs
 
 GCP_PROJECT = "gradient-pacs-siskin-172863"
 DATASTORE_BASE = "gs://siskin-172863-temp/cod_tests"
-# Tests run against FakeBlobStore unless this is set, in which case they run
-# against the real test buckets and need GCP credentials.
 ONLINE = bool(os.environ.get("SISKIN_ENV_ENABLED"))
 
 TEST_INSTANCE_UID = "1.2.276.0.50.192168001092.11156604.14547392.313"
@@ -47,7 +45,7 @@ def gcs_client() -> storage.Client:
 
 @pytest.fixture
 def blob_store(request: pytest.FixtureRequest) -> BlobStore:
-    """A fresh `FakeBlobStore` per test, or the real test buckets when `ONLINE`."""
+    """A fresh `FakeBlobStore`, or real GCS when `ONLINE` (needs GCP credentials)."""
     if not ONLINE:
         return FakeBlobStore()
     return GcsBlobStore(request.getfixturevalue("gcs_client"))
@@ -86,8 +84,7 @@ def test_study_uid() -> str:
 
 @dataclass
 class SeriesHandle:
-    """Bundles the four sticky CODObject args so tests can `.open(mode=...)`
-    without re-typing client/datastore_path/study_uid/series_uid every call."""
+    """The store, datastore path and UIDs of one test series."""
 
     client: BlobStore
     datastore_path: str
@@ -133,7 +130,7 @@ def fresh_series(
     datastore_path: str,
     series_uids: tuple[str, str],
 ) -> SeriesHandle:
-    """A SeriesHandle pointing at the (cleared) datastore — no instances yet."""
+    """A series with nothing in the datastore yet."""
     study_uid, series_uid = series_uids
     return SeriesHandle(blob_store, datastore_path, study_uid, series_uid)
 

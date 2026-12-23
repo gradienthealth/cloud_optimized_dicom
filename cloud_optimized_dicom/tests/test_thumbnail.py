@@ -124,7 +124,6 @@ def test_gen_monochrome1(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test thumbnail generation for a single frame DICOM file (MONOCHROME1)"""
     dicom_path = os.path.join(test_data_dir, "monochrome1.dcm")
     cod_obj, thumbnail = ingest_and_generate_thumbnail(
         [dicom_path], thumbnail_datastore_path, blob_store
@@ -143,7 +142,6 @@ def test_gen_monochrome2(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test thumbnail generation for a single frame DICOM file (MONOCHROME2)"""
     dicom_path = os.path.join(test_data_dir, "monochrome2.dcm")
     cod_obj, thumbnail = ingest_and_generate_thumbnail(
         [dicom_path], thumbnail_datastore_path, blob_store
@@ -227,7 +225,6 @@ def test_gen_mp4_ybr_rct_multiframe(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test thumbnail generation for a multiframe DICOM file (YBR_RCT)"""
     multiframe_path = os.path.join(test_data_dir, "ybr_rct_multiframe.dcm")
     cod_obj, thumbnail = ingest_and_generate_thumbnail(
         [multiframe_path], thumbnail_datastore_path, blob_store
@@ -246,8 +243,6 @@ def test_custom_thumbnail_size(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test thumbnail generation for a single frame DICOM file (MONOCHROME1) with a non-default thumbnail size"""
-    # single frame
     dicom_path = os.path.join(test_data_dir, "monochrome1.dcm")
     cod_obj, thumbnail = ingest_and_generate_thumbnail(
         [dicom_path], thumbnail_datastore_path, blob_store, thumbnail_size=256
@@ -258,7 +253,6 @@ def test_custom_thumbnail_size(
         expected_frame_count=1,
         expected_frame_size=(256, 256),
     )
-    # multiframe
     multiframe_path = os.path.join(test_data_dir, "ybr_rct_multiframe.dcm")
     cod_obj, thumbnail = ingest_and_generate_thumbnail(
         [multiframe_path], thumbnail_datastore_path, blob_store, thumbnail_size=256
@@ -276,7 +270,6 @@ def test_sync_and_fetch(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test thumbnail generation and sync"""
     # create and sync thumbnail
     instance = Instance(dicom_uri=os.path.join(test_data_dir, "monochrome1.dcm"))
     with CODObject(
@@ -289,7 +282,6 @@ def test_sync_and_fetch(
         cod_obj.append([instance])
         cod_obj.get_thumbnail()
         # sync happens automatically on context exit
-    # with a new cod object, fetch and validate thumbnail
     with CODObject(
         datastore_path=thumbnail_datastore_path,
         client=blob_store,
@@ -310,7 +302,6 @@ def test_update_existing_thumbnail(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test that updating an existing thumbnail works"""
     instance_a = Instance(
         dicom_uri=os.path.join(
             test_data_dir,
@@ -357,7 +348,6 @@ def test_regen_missing_thumbnail(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test that we can regenerate a missing thumbnail"""
     instance = Instance(dicom_uri=os.path.join(test_data_dir, "monochrome1.dcm"))
     with CODObject(
         datastore_path=thumbnail_datastore_path,
@@ -370,7 +360,6 @@ def test_regen_missing_thumbnail(
         cod_obj.get_thumbnail()
         cod_obj._sync()
         thumbnail_uri = cod_obj.get_metadata_field("thumbnail")["uri"]
-    # delete the thumbnail
     blob_store.delete(thumbnail_uri)
     assert not blob_store.exists(thumbnail_uri)
     with CODObject(
@@ -394,7 +383,6 @@ def test_get_instance_slice(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test that we can get a slice of the thumbnail for a given instance"""
     # make sure we can get a single img slice from a series thumbnail
     series_folder = os.path.join(test_data_dir, "series")
     dicom_paths = [
@@ -426,7 +414,6 @@ def test_get_instance_by_thumbnail_index(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test that we can get an instance by thumbnail index"""
     # make sure we can get a single img slice from a series thumbnail
     series_folder = os.path.join(test_data_dir, "series")
     dicom_paths = [
@@ -449,7 +436,6 @@ def test_series_missing_pixel_data_error(
     thumbnail_datastore_path: str,
     test_data_dir: str,
 ):
-    """Test that SeriesMissingPixelDataError is raised when series has no pixel data"""
     # Create a DICOM file without pixel data by reading an existing file
     # and removing the pixel data
     dicom_path = os.path.join(test_data_dir, "monochrome1.dcm")

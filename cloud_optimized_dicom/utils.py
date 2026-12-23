@@ -127,8 +127,7 @@ def delete_uploaded_blobs(
     client: Union[storage.Client, BlobStore], uris_to_delete: list[str]
 ):
     """Deletes every object under each folder URI in `uris_to_delete`
-    (e.g. `gs://siskin-172863-test-data/concat-output`), so a test starts from an
-    empty prefix. `client` is a GCS client or a `BlobStore`.
+    (e.g. `gs://siskin-172863-test-data/concat-output`).
     """
     blob_store = as_blob_store(client)
     for folder_uri in uris_to_delete:
@@ -136,8 +135,7 @@ def delete_uploaded_blobs(
             try:
                 blob_store.delete(uri)
             except NotFound:
-                # Blob already deleted or doesn't exist - this is fine since
-                # the goal is to ensure the blob doesn't exist
+                # already gone, which is the goal
                 pass
 
 

@@ -262,7 +262,6 @@ def test_append_and_sync_two_part(
 def test_append_wrong_series(
     blob_store: BlobStore, datastore_path: str, local_instance_path: str
 ):
-    """Expect instance from different series than CODObject to error"""
     cod_obj = CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -285,7 +284,6 @@ def test_append_bad_hint(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """Expect instance with bad hint to error"""
     cod_obj = CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -310,7 +308,6 @@ def test_append_bad_uri_remote(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """test nonexistent remote URI handling"""
     cod_obj = CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -334,7 +331,6 @@ def test_append_bad_uri_local(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """test nonexistent local URI handling"""
     cod_obj = CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -380,7 +376,6 @@ def test_append_corrupt_dicom(
     datastore_path: str,
     local_instance_path: str,
 ):
-    """test that corrupt dicom is not appended"""
     good_instance = Instance(dicom_uri=local_instance_path)
 
     # create a corrupt dicom (has proper header but then is garbage)
@@ -429,7 +424,6 @@ def test_append_dupe_uri_input(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """test duplicate URI handling"""
     cod_obj = CODObject(
         client=blob_store,
         datastore_path=datastore_path,
@@ -457,7 +451,6 @@ def test_append_compress(
     test_study_uid: str,
     test_series_uid: str,
 ):
-    """test that compressing instances works"""
     cod_obj = CODObject(
         client=blob_store,
         datastore_path=datastore_path,
