@@ -65,7 +65,14 @@ class GcsBlobStore(BlobStore):
         end: Optional[int] = None,
     ) -> str:
         blob = self._blob(uri)
-        blob.download_to_filename(path, start=start, end=end, retry=DEFAULT_RETRY)
+        blob.download_to_filename(
+            path,
+            start=start,
+            end=end,
+            # part of a gzip-encoded object cannot be decompressed
+            raw_download=start is not None or end is not None,
+            retry=DEFAULT_RETRY,
+        )
         return blob.storage_class
 
     def upload_bytes(

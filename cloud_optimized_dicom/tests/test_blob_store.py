@@ -97,6 +97,19 @@ def test_download_to_file(store: BlobStore, prefix: str, tmp_path):
     assert range_path.read_bytes() == b"2345"
 
 
+def test_range_of_a_gzip_encoded_object_is_the_stored_bytes(
+    store: BlobStore, prefix: str, tmp_path
+):
+    uri = f"{prefix}/metadata.json"
+    compressed = gzip.compress(b'{"key": "value"}')
+    store.upload_bytes(uri, compressed, content_encoding="gzip")
+    range_path = tmp_path / "range"
+
+    store.download_to_file(uri, str(range_path), start=4, end=15)
+
+    assert range_path.read_bytes() == compressed[4:16]
+
+
 def test_upload_file_sets_storage_class(store: BlobStore, prefix: str, tmp_path):
     uri = f"{prefix}/series.tar"
     local_path = tmp_path / "series.tar"
