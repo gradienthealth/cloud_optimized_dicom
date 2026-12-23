@@ -8,8 +8,8 @@ from typing import Iterator, Optional
 class BlobInfo:
     """Metadata of one stored object.
 
-    `crc32c` is the base64-encoded CRC32C of the stored bytes, in the form GCS
-    reports it. `generation` changes on every write to the object. `updated` is
+    `crc32c` is the base64-encoded, big-endian CRC32C of the stored bytes.
+    `generation` changes on every write to the object. `updated` is
     timezone-aware.
     """
 
@@ -21,13 +21,10 @@ class BlobInfo:
 
 
 class BlobStore(ABC):
-    """Object storage that COD reads and writes series through, addressed by URI
-    (e.g. `gs://bucket/path/to/object`).
+    """Object storage addressed by URI (e.g. `gs://bucket/path/to/object`).
 
-    Every implementation raises `google.api_core.exceptions.NotFound` for a
-    missing object and `google.api_core.exceptions.PreconditionFailed` for a
-    failed generation precondition, so callers that already catch the GCS
-    errors work against any store.
+    The `NotFound` and `PreconditionFailed` that methods raise are the classes in
+    `google.api_core.exceptions`, whatever the backend.
     """
 
     @abstractmethod
@@ -35,15 +32,13 @@ class BlobStore(ABC):
         """Returns the metadata of the object at `uri`, or `None` if there is none."""
 
     def exists(self, uri: str) -> bool:
-        """Returns whether an object exists at `uri`."""
         return self.stat(uri) is not None
 
     @abstractmethod
     def read_bytes(self, uri: str) -> bytes:
         """Returns the contents of the object at `uri`.
 
-        An object written with `content_encoding="gzip"` comes back decompressed,
-        as GCS serves it.
+        An object written with `content_encoding="gzip"` comes back decompressed.
 
         Raises:
             NotFound: if there is no object at `uri`.
@@ -60,8 +55,11 @@ class BlobStore(ABC):
     ) -> str:
         """Writes the contents of the object at `uri` to the local file `path`.
 
-        `start` and `end` select an inclusive byte range of the stored bytes;
-        omitting both downloads the whole object, decoded like `read_bytes`.
+        With neither `start` nor `end`, a gzip-encoded object is written
+        decompressed. A range always selects from the stored bytes.
+
+        Args:
+            end: Offset of the last byte to write, inclusive.
 
         Returns:
             The storage class of the object.
@@ -82,12 +80,9 @@ class BlobStore(ABC):
     ) -> BlobInfo:
         """Writes `data` to `uri`, replacing any object already there.
 
-        `if_generation_match` makes the write conditional on the current
-        object's generation; `0` means the write succeeds only if no object
-        exists yet.
-
-        Returns:
-            The metadata of the written object.
+        Args:
+            if_generation_match: Write only if the current object has this
+                generation, or, for `0`, only if no object exists.
 
         Raises:
             PreconditionFailed: if `if_generation_match` does not match.
@@ -99,18 +94,16 @@ class BlobStore(ABC):
     ) -> BlobInfo:
         """Writes the local file `path` to `uri`, replacing any object already there.
 
-        `storage_class` defaults to the store's default class.
-
-        Returns:
-            The metadata of the written object.
+        Args:
+            storage_class: `None` leaves the choice to the store.
         """
 
     @abstractmethod
     def delete(self, uri: str, *, if_generation_match: Optional[int] = None) -> None:
         """Deletes the object at `uri`.
 
-        `if_generation_match` makes the delete conditional on the current
-        object's generation, so an object written since is left alone.
+        Args:
+            if_generation_match: Delete only if the object has this generation.
 
         Raises:
             NotFound: if there is no object at `uri`.
@@ -119,4 +112,8 @@ class BlobStore(ABC):
 
     @abstractmethod
     def list_uris(self, prefix: str) -> Iterator[str]:
-        """Yields the URI of every object whose URI starts with `prefix`."""
+        """Yields the URI of every object whose URI starts with `prefix`.
+
+        Args:
+            prefix: Must include the full bucket name.
+        """

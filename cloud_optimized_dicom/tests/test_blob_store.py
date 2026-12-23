@@ -1,4 +1,4 @@
-"""Contract tests for `BlobStore`: the behaviour COD relies on from every store."""
+"""Contract tests for `BlobStore`."""
 
 import gzip
 import io
