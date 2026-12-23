@@ -429,6 +429,11 @@ class CODObject:
                 "Edit mode is for modifying existing instances in place, not adding new ones. "
                 "Use mode='a' or mode='w' to add instances."
             )
+        if isinstance(self.client, BlobStore):
+            # without a store, a gs:// instance would be fetched from real GCS
+            for instance in instances:
+                if instance.blob_store is None:
+                    instance.blob_store = self.blob_store
         return append(
             cod_object=self,
             instances=instances,

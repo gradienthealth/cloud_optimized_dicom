@@ -9,10 +9,16 @@ import io
 import os
 
 import pytest
-from google.api_core.exceptions import NotFound, PreconditionFailed
+from google.api_core.exceptions import (
+    NotFound,
+    PreconditionFailed,
+    RequestRangeNotSatisfiable,
+)
 from google.cloud.storage.constants import NEARLINE_STORAGE_CLASS
 
 from cloud_optimized_dicom.blob_store import BlobStore, FakeBlobStore, GcsBlobStore
+from cloud_optimized_dicom.cod_object import CODObject
+from cloud_optimized_dicom.instance import Instance
 from cloud_optimized_dicom.tests.conftest import DATASTORE_BASE
 from cloud_optimized_dicom.utils import delete_uploaded_blobs, generate_ptr_crc32c
 
@@ -116,6 +122,24 @@ def test_range_of_a_gzip_encoded_object_is_the_stored_bytes(
     assert range_path.read_bytes() == compressed[4:16]
 
 
+def test_range_past_the_end_raises(store: BlobStore, prefix: str, tmp_path):
+    uri = f"{prefix}/object.bin"
+    store.upload_bytes(uri, b"0123456789")
+
+    with pytest.raises(RequestRangeNotSatisfiable):
+        store.download_to_file(uri, str(tmp_path / "range"), start=10, end=12)
+
+
+@pytest.mark.parametrize("uri", ["bucket/object", "s3://bucket/object"])
+def test_only_gs_uris_are_accepted(store: BlobStore, uri: str):
+    with pytest.raises(ValueError):
+        store.stat(uri)
+    with pytest.raises(ValueError):
+        store.upload_bytes(uri, b"data")
+    with pytest.raises(ValueError):
+        list(store.list_uris(uri))
+
+
 def test_upload_file_sets_storage_class(store: BlobStore, prefix: str, tmp_path):
     uri = f"{prefix}/series.tar"
     local_path = tmp_path / "series.tar"
@@ -162,3 +186,21 @@ def test_list_uris_filters_by_prefix(store: BlobStore, prefix: str):
         f"{prefix}/studies/a/series/1.tar",
         f"{prefix}/studies/a/series/2.tar",
     }
+
+
+def test_append_fetches_remote_instances_from_the_series_store(
+    local_instance_path: str,
+):
+    store = FakeBlobStore()
+    probe = Instance(dicom_uri=local_instance_path)
+    store.upload_file("gs://bucket/source.dcm", local_instance_path)
+    with CODObject(
+        client=store,
+        datastore_path="gs://bucket/datastore",
+        study_uid=probe.study_uid(),
+        series_uid=probe.series_uid(),
+        mode="w",
+    ) as cod:
+        result = cod.append([Instance(dicom_uri="gs://bucket/source.dcm")])
+
+    assert len(result.new) == 1

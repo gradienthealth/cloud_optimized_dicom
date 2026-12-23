@@ -7,9 +7,14 @@ from datetime import datetime, timezone
 from typing import Iterator, Optional
 
 import google_crc32c
-from google.api_core.exceptions import NotFound, PreconditionFailed
+from google.api_core.exceptions import (
+    NotFound,
+    PreconditionFailed,
+    RequestRangeNotSatisfiable,
+)
 from google.cloud.storage.constants import STANDARD_STORAGE_CLASS
 
+from cloud_optimized_dicom.blob_store.gcs import _split_gcs_uri
 from cloud_optimized_dicom.blob_store.interface import BlobInfo, BlobStore
 
 
@@ -24,8 +29,8 @@ class FakeBlobStore(BlobStore):
     """In-memory `BlobStore` that behaves like GCS for the operations COD uses,
     so COD runs with no network or credentials.
 
-    Objects are keyed by their full URI, so any URI scheme works. Every write
-    gets a new generation, and `content_encoding="gzip"` objects are
+    Any `gs://` URI works without creating its bucket first. Every write gets a
+    new generation, and `content_encoding="gzip"` objects are
     decompressed on read, as GCS serves them. Writes and deletes are atomic
     across threads, so a generation precondition admits one writer as GCS does.
     """
@@ -36,7 +41,7 @@ class FakeBlobStore(BlobStore):
         self._write_lock = threading.Lock()
 
     def stat(self, uri: str) -> Optional[BlobInfo]:
-        stored = self._objects.get(uri)
+        stored = self._find(uri)
         return None if stored is None else stored.info
 
     def read_bytes(self, uri: str) -> bytes:
@@ -54,6 +59,8 @@ class FakeBlobStore(BlobStore):
         if start is None and end is None:
             data = _decoded(stored)
         else:
+            if (start or 0) >= len(stored.data):
+                raise RequestRangeNotSatisfiable(f"{uri} has no byte {start or 0}")
             data = stored.data[start or 0 : None if end is None else end + 1]
         with open(path, "wb") as f:
             f.write(data)
@@ -87,17 +94,23 @@ class FakeBlobStore(BlobStore):
             del self._objects[uri]
 
     def list_uris(self, prefix: str) -> Iterator[str]:
-        yield from sorted(uri for uri in self._objects if uri.startswith(prefix))
+        _split_gcs_uri(prefix)
+        # list() copies the keys atomically, so a concurrent write cannot break this
+        yield from sorted(uri for uri in list(self._objects) if uri.startswith(prefix))
+
+    def _find(self, uri: str) -> Optional[_StoredObject]:
+        _split_gcs_uri(uri)  # rejects the URIs GcsBlobStore rejects
+        return self._objects.get(uri)
 
     def _get(self, uri: str) -> _StoredObject:
-        if (stored := self._objects.get(uri)) is None:
+        if (stored := self._find(uri)) is None:
             raise NotFound(f"No object at {uri}")
         return stored
 
     def _check_generation(self, uri: str, if_generation_match: Optional[int]) -> None:
         if if_generation_match is None:
             return
-        stored = self._objects.get(uri)
+        stored = self._find(uri)
         current_generation = 0 if stored is None else stored.info.generation
         if current_generation != if_generation_match:
             raise PreconditionFailed(
@@ -111,6 +124,7 @@ class FakeBlobStore(BlobStore):
         content_encoding: Optional[str],
         storage_class: str,
     ) -> BlobInfo:
+        _split_gcs_uri(uri)
         info = BlobInfo(
             generation=next(self._generations),
             size=len(data),
