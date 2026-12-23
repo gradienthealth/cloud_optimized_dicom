@@ -12,6 +12,7 @@ import pydicom.uid
 from pydicom.datadict import tag_for_keyword
 from ratarmountcore.mountsource.factory import open_mount_source as rmc_open
 from smart_open import open as smart_open
+from smart_open.compression import get_supported_compression_types
 
 import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom.blob_store import BlobStore, GcsBlobStore
@@ -120,7 +121,7 @@ class Instance:
 
         # read remote file into local temp file
         if self.blob_store is not None and self.dicom_uri.startswith("gs://"):
-            self.blob_store.download_to_file(self.dicom_uri, self._temp_file_path)
+            self._download_from_blob_store(self._temp_file_path)
         else:
             with open(self._temp_file_path, "wb") as local_file:
                 with smart_open(
@@ -132,6 +133,21 @@ class Instance:
         # after writing, dicom_uri is now local
         self.dicom_uri = self._temp_file_path
         self.validate()
+
+    def _download_from_blob_store(self, path: str):
+        """Downloads `dicom_uri` to `path`, decompressing it if its extension
+        (e.g. `.gz`) names a compression smart_open supports."""
+        extension = os.path.splitext(self.dicom_uri)[1].lower()
+        if extension not in get_supported_compression_types():
+            self.blob_store.download_to_file(self.dicom_uri, path)
+            return
+        with tempfile.NamedTemporaryFile(suffix=extension) as compressed:
+            self.blob_store.download_to_file(self.dicom_uri, compressed.name)
+            with (
+                smart_open(compressed.name, "rb") as source,
+                open(path, "wb") as local_file,
+            ):
+                shutil.copyfileobj(source, local_file, _COPY_BUFFER_SIZE)
 
     def _extract_from_local_tar(self):
         """

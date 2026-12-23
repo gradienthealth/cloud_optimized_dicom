@@ -1,4 +1,5 @@
 import functools
+import gzip
 import http.server
 import os
 import shutil
@@ -618,3 +619,19 @@ def test_delete_dependencies_keeps_a_file_replaced_after_its_hash_was_checked(
         instance.delete_dependencies(validate_blob_hash=True)
 
     assert store.read_bytes(dependency_uri) == b"new file"
+
+
+def test_fetch_through_a_store_decompresses_by_extension(
+    gcs_client: storage.Client, datastore_path: str, local_instance_path: str
+):
+    store = GcsBlobStore(gcs_client)
+    uri = f"{datastore_path}/source/compressed.dcm.gz"
+    with open(local_instance_path, "rb") as original:
+        data = original.read()
+    store.upload_bytes(uri, gzip.compress(data))
+    instance = Instance(dicom_uri=uri, blob_store=store)
+
+    instance.fetch()
+
+    with open(instance.dicom_uri, "rb") as fetched:
+        assert fetched.read() == data
