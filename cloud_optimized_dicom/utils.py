@@ -104,7 +104,11 @@ def _delete_blob_dep(
             f"Skipping deletion of {uri} due to hash mismatch (expected {expected_crc32c}, got {dependency.crc32c})"
         )
         return False
-    blob_store.delete(uri)
+    # delete only the bytes whose hash was checked, not a file written since
+    blob_store.delete(
+        uri,
+        if_generation_match=dependency.generation if expected_crc32c else None,
+    )
     metrics.NUM_DELETES.inc()
     return True
 
