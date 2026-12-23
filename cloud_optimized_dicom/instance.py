@@ -60,9 +60,8 @@ class Instance:
         `hints: Hints` - values already known or suspected about the instance (size, hash, etc. - see hints.py).
         `transport_params: dict` - A smart_open transport_params dict (if the instance is remote, and credentials are needed to retrieve it).
         `uid_hash_func: Callable[[str], str]` - A function that takes a UID and returns a new UID
-        `blob_store: BlobStore` - The store a `gs://` instance is fetched from and its `gs://` dependencies are deleted through.
-            Other remote URIs always go through smart_open with `transport_params`, as do `gs://` URIs when there is no store;
-            without a store, dependencies are deleted through `transport_params["client"]`.
+        `blob_store: BlobStore` - The store used for `gs://` URIs. Without one, `gs://` instances are fetched with
+            `transport_params`, and `gs://` dependencies are deleted with `transport_params["client"]`.
     """
 
     # public fields that the user might provide
@@ -102,8 +101,13 @@ class Instance:
         return TAR_IDENTIFIER in self.dicom_uri
 
     def fetch(self):
-        """
-        Fetch the DICOM instance from the remote source and save it to a temporary file.
+        """Download a remote instance to a temporary file and point `dicom_uri` at it.
+
+        Does nothing if the instance is already local.
+
+        Raises:
+            ValueError: if the instance is nested in a remote tar.
+            HintMismatchError: if the downloaded file contradicts `hints`.
         """
         # Early exit condition: self.dicom_uri is local
         if not is_remote(self.dicom_uri):
@@ -119,7 +123,6 @@ class Instance:
         with tempfile.NamedTemporaryFile(suffix=".dcm", delete=False) as temp_file:
             self._temp_file_path = temp_file.name
 
-        # read remote file into local temp file
         if self.blob_store is not None and self.dicom_uri.startswith("gs://"):
             self._download_from_blob_store(self._temp_file_path)
         else:
@@ -130,19 +133,17 @@ class Instance:
                     transport_params=self.transport_params,
                 ) as source:
                     shutil.copyfileobj(source, local_file, _COPY_BUFFER_SIZE)
-        # after writing, dicom_uri is now local
         self.dicom_uri = self._temp_file_path
         self.validate()
 
     def _download_from_blob_store(self, path: str):
-        """Downloads `dicom_uri` to `path`, decompressing it if its extension
-        (e.g. `.gz`) names a compression smart_open supports."""
+        """Downloads `dicom_uri` to `path`, decompressing by extension (e.g. `.gz`)."""
         extension = os.path.splitext(self.dicom_uri)[1].lower()
         if extension not in get_supported_compression_types():
             self.blob_store.download_to_file(self.dicom_uri, path)
             return
-        # a failed download deletes its target file, which NamedTemporaryFile
-        # would then fail to delete itself
+        # not NamedTemporaryFile: a failed download deletes its target file, so
+        # NamedTemporaryFile's own cleanup would raise
         with tempfile.TemporaryDirectory() as temp_dir:
             compressed_path = os.path.join(temp_dir, f"compressed{extension}")
             self.blob_store.download_to_file(self.dicom_uri, compressed_path)
@@ -544,10 +545,18 @@ class Instance:
     def delete_dependencies(
         self, dryrun: bool = False, validate_blob_hash: bool = True
     ) -> list[str]:
-        """Delete all dependencies. If `validate_blob_hash==True` and an instance has only one dependency (must be the dcm P10),
-        validate the crc32c of the blob before deleting. This costs us a GET per instance, which could be expensive,
-        so this check can be disabled by setting `validate_blob_hash=False`.
-        Returns a list of dependencies that were deleted (or would have been deleted if in dryrun mode).
+        """Delete all dependencies.
+
+        `validate_blob_hash` applies only to a sole `gs://` dependency, assumed to be the
+        original DICOM file: it is kept if its crc32c differs from the instance's.
+        Multiple dependencies are deleted unchecked.
+
+        Returns:
+            The dependencies that were deleted (or would be, if `dryrun`).
+
+        Raises:
+            NotImplementedError: if a dependency is nested in a tar or zip.
+            PreconditionFailed: if a dependency is replaced after its hash is checked.
         """
         if dryrun:
             logger.info(f"COD_STATE_LOGS:DRYRUN:WOULD_DELETE:{self.dependencies}")
@@ -559,9 +568,7 @@ class Instance:
                 raise NotImplementedError("Nested dependency deletion is not supported")
             if uri.startswith("gs://"):
                 blob_store = self._dependency_blob_store()
-                # If only 1 dep, assume it's a dicom p10 -> check hash, ensure it matches
-                # TODO: turn deps list into {uri: crc32c} dict. Then this assumption can be avoided
-                # and we can check the hash of any dependency
+                # TODO: turn deps list into {uri: crc32c} dict, so any dependency's hash can be checked
                 if validate_blob_hash and len(self.dependencies) == 1:
                     _delete_blob_dep(
                         uri=uri, blob_store=blob_store, expected_crc32c=self.crc32c()
@@ -581,7 +588,6 @@ class Instance:
         return deleted_dependencies
 
     def _dependency_blob_store(self) -> BlobStore:
-        """Returns `blob_store`, or a `GcsBlobStore` on `transport_params["client"]` if there is none."""
         if self.blob_store is not None:
             return self.blob_store
         assert (

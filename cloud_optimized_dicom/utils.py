@@ -88,11 +88,12 @@ def upload_and_count_bytes(
 def _delete_blob_dep(
     uri: str, blob_store: BlobStore, expected_crc32c: Optional[str] = None
 ) -> bool:
-    """Deletes the dependency at `uri`, unless it is missing or its CRC32C differs
-    from `expected_crc32c` (when one is given).
+    """Deletes the dependency at `uri`, returning whether it was deleted.
 
-    Returns:
-        Whether the dependency was deleted.
+    It is skipped if missing, or if its CRC32C differs from a given `expected_crc32c`.
+
+    Raises:
+        PreconditionFailed: if it is replaced after its CRC32C is checked.
     """
     if (dependency := blob_store.stat(uri)) is None:
         metrics.DEP_DOES_NOT_EXIST.inc()

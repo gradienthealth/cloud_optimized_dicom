@@ -122,13 +122,15 @@ def instances_to_codobj_tuples(
     empty_lock_override_age: float = None,
     mode: str = "a",
 ) -> Iterator[tuple[CODObject, list[Instance]]]:
-    """Group instances by study/series, make codobjects, and yield (codobj, instances) pairs"""
-    # grouping fetches any instance without UID hints, which needs the store
+    """Group instances by study/series, make codobjects, and yield (codobj, instances) pairs.
+
+    Instances without study/series UID hints are fetched. An instance that cannot be fetched,
+    or a series whose CODObject cannot be created, is logged and skipped.
+    """
     blob_store = GcsBlobStore(client)
     for instance in instances:
         instance.blob_store = blob_store
 
-    # Need study/series uids to sort/group instances. Can use hints if provided, otherwise must fetch
     instances = fetch_instances_without_hints(instances)
 
     # sort instances prior to grouping (groupby requires a sorted list)
