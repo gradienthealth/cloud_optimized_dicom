@@ -27,21 +27,24 @@ class CODLocker:
     def acquire(
         self, create_if_missing: bool = True, empty_lock_override_age: float = None
     ):
-        """Upload a lock file (to prevent concurrent access to the COD object).
+        """Create the lock file, holding the series metadata as read from the datastore.
 
         Args:
-            create_if_missing (bool): Passthrough for CODObject.get_metadata (see documentation there)
-            empty_lock_override_age (float): The age (in hours) of a lock file to consider "stale" and override (if it is empty)
+            create_if_missing (bool): If False, the series must already exist.
+            empty_lock_override_age (float): Minimum age (in hours) at which an existing lock that
+                lists no instances is replaced. None or 0 never replaces a lock.
+
+        Raises:
+            LockAcquisitionError: if a lock exists and cannot be replaced, or another writer locks the series first.
+            CODObjectNotFoundError: if the series does not exist and `create_if_missing` is False.
         """
         blob_store = self.cod_object.blob_store
         lock_uri = self.lock_uri
         if (existing_lock := blob_store.stat(lock_uri)) is not None:
-            # No override case
             if not empty_lock_override_age:
                 raise LockAcquisitionError(
                     f"COD:LOCK:ACQUISITION_FAILED:DIFF_GEN_LOCK_ALREADY_EXISTS:{lock_uri} (generation: {existing_lock.generation})"
                 )
-            # Attempt override -> check whether lock old enough to override
             if datetime.now(timezone.utc) - existing_lock.updated < timedelta(
                 hours=empty_lock_override_age
             ):
@@ -49,13 +52,11 @@ class CODLocker:
                     f"COD:LOCK:ACQUISITION_FAILED:LOCK_TOO_RECENT_TO_OVERRIDE:{lock_uri} (updated: {existing_lock.updated})"
                 )
             try:
-                # Attempt override -> check whether lock is empty
                 lock_data = SeriesMetadata.from_bytes(blob_store.read_bytes(lock_uri))
                 if len(lock_data.instances) > 0:
                     raise LockAcquisitionError(
                         f"COD:LOCK:ACQUISITION_FAILED:CANNOT_OVERRIDE_NON_EMPTY_LOCK:{lock_uri} (instances: {len(lock_data.instances)})"
                     )
-                # If we make it here, we can safely override the lock
                 blob_store.delete(
                     lock_uri, if_generation_match=existing_lock.generation
                 )
@@ -65,10 +66,8 @@ class CODLocker:
                 ) from e
             logger.warning(f"COD:LOCK:OVERRIDING_STALE_LOCK:{lock_uri}")
 
-        # Step 1: fetch metadata
         self.cod_object.get_metadata(create_if_missing=create_if_missing)
 
-        # Step 2: Try to create the lock file
         try:
             written = blob_store.upload_bytes(
                 lock_uri,
@@ -82,14 +81,17 @@ class CODLocker:
                 "COD:LOCK:ACQUISITION_FAILED:STOLEN_DURING_METADATA_FETCH"
             )
 
-        # Step 3: record lock generation
         self.cod_object.lock_generation = written.generation
         logger.info(
             f"COD:LOCK:ACQUIRED:{lock_uri} (generation: {self.cod_object.lock_generation})"
         )
 
     def verify(self):
-        """Verify that the lock file still exists and has the same generation."""
+        """Verify that the lock file still exists and has the same generation.
+
+        Raises:
+            LockVerificationError: if it does not.
+        """
         if (lock := self.cod_object.blob_store.stat(self.lock_uri)) is None:
             msg = "COD:LOCK:MISSING_ON_VERIFY"
             logger.critical(msg)
@@ -100,7 +102,13 @@ class CODLocker:
             raise LockVerificationError(msg)
 
     def release(self):
-        """Release the lock by deleting the lock file."""
+        """Release the lock by deleting the lock file.
+
+        Raises:
+            LockVerificationError: if the lock file is missing or has a different generation.
+            PreconditionFailed: if the lock file is replaced after that check.
+            NotFound: if the lock file is deleted after that check.
+        """
         try:
             self.verify()
         except LockVerificationError as e:
@@ -115,5 +123,4 @@ class CODLocker:
 
     @property
     def lock_uri(self) -> str:
-        """The URI of the lock file for this series."""
         return f"{self.cod_object.datastore_series_uri}/{LOCK_FILE_NAME}"

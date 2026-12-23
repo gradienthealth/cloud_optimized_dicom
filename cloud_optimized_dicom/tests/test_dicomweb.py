@@ -22,7 +22,6 @@ def test_get_series_uid_from_uris(dicomweb_datastore_path: str):
     """
     Test that the series uid can be extracted from the URIs of all standard COD blobs
     """
-    # simulate iterators returning every possible blob first
     series_uid = "1.2.826.0.1.3680043.8.498.89840699185761593370876698622882853150"
     series_uri = os.path.join(
         dicomweb_datastore_path,
@@ -38,18 +37,15 @@ def test_get_series_uid_from_uris(dicomweb_datastore_path: str):
     lock_iter = iter([os.path.join(series_uri, ".gradient.lock")])
     junk_iter = iter([f"gs://this/is/a/junk/blob"])
 
-    # make sure that no matter which blob the iterator returns, the series uid is extracted correctly
     assert _get_series_uid_from_uris(tar_iter) == series_uid
     assert _get_series_uid_from_uris(metadata_iter) == series_uid
     assert _get_series_uid_from_uris(index_iter) == series_uid
     assert _get_series_uid_from_uris(thumbnail_iter) == series_uid
     assert _get_series_uid_from_uris(lock_iter) == series_uid
 
-    # expect a ValueError if the iterator has junk
     with pytest.raises(ValueError):
         _get_series_uid_from_uris(junk_iter)
 
-    # expect a ValueError if the iterator is empty
     with pytest.raises(ValueError):
         _get_series_uid_from_uris(iter([]))
 

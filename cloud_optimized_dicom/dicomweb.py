@@ -50,7 +50,11 @@ def _validate_frame_request(instance: Instance, requested_frames: list[int]):
 def _get_series_uid_for_study(
     datastore_uri: str, study_uid: str, blob_store: BlobStore
 ) -> str:
-    """Returns the uid of a series in the study, found by listing the study's objects."""
+    """Returns the UID of one of the study's series.
+
+    Raises:
+        ValueError: if the study has no series in the datastore.
+    """
     study_uri = os.path.join(datastore_uri, "studies", study_uid)
     # match /series/ only below the study, never in the datastore path above it
     return _get_series_uid_from_uris(
@@ -151,7 +155,6 @@ class DicomwebRequest:
         frame_indices = [i - 1 for i in self.frames]
         _validate_frame_request(instance, frame_indices)
         start_byte, end_byte = instance._byte_offsets
-        # download just the bytes of the instance in question
         with NamedTemporaryFile(suffix=".dcm") as temp_file:
             cod_obj.blob_store.download_to_file(
                 cod_obj.tar_uri, temp_file.name, start=start_byte, end=end_byte

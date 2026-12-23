@@ -574,10 +574,7 @@ def generate_thumbnail(
 
 
 def fetch_thumbnail(cod_obj: "CODObject") -> str:
-    """Download thumbnail from GCS for given cod object.
-
-    Returns:
-        thumbnail_path: the path to the thumbnail on disk
+    """Download the series' thumbnail and return its local path.
 
     Raises:
         ValueError: if the cod object has no thumbnail metadata
@@ -592,7 +589,6 @@ def fetch_thumbnail(cod_obj: "CODObject") -> str:
         cod_obj.get_temp_dir(), thumbnail_uri.split("/")[-1]
     )
     cod_obj.blob_store.download_to_file(thumbnail_uri, thumbnail_local_path)
-    # we just fetched the thumbnail, so it is guaranteed to be in the same state as the datastore
     cod_obj._thumbnail_synced = True
     return thumbnail_local_path
 
