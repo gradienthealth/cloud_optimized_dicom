@@ -7,6 +7,7 @@ faithful to GCS.
 import gzip
 import io
 import os
+import pickle
 
 import pytest
 from google.api_core.exceptions import (
@@ -16,6 +17,7 @@ from google.api_core.exceptions import (
 )
 from google.cloud.storage.constants import NEARLINE_STORAGE_CLASS
 
+import cloud_optimized_dicom.instance
 from cloud_optimized_dicom.blob_store import BlobStore, FakeBlobStore, GcsBlobStore
 from cloud_optimized_dicom.cod_object import CODObject
 from cloud_optimized_dicom.instance import Instance
@@ -204,3 +206,37 @@ def test_append_fetches_remote_instances_from_the_series_store(
         result = cod.append([Instance(dicom_uri="gs://bucket/source.dcm")])
 
     assert len(result.new) == 1
+    pickle.dumps(result.new[0])
+
+
+def test_append_fetches_with_the_client_an_instance_brings(
+    local_instance_path: str, monkeypatch: pytest.MonkeyPatch
+):
+    """The series' store may not be able to read the instance's bucket."""
+    source_client = object()
+    clients_used = []
+
+    def open_source(uri, mode, transport_params):
+        clients_used.append(transport_params["client"])
+        return open(local_instance_path, mode)
+
+    monkeypatch.setattr(cloud_optimized_dicom.instance, "smart_open", open_source)
+    probe = Instance(dicom_uri=local_instance_path)
+    with CODObject(
+        client=FakeBlobStore(),
+        datastore_path="gs://bucket/datastore",
+        study_uid=probe.study_uid(),
+        series_uid=probe.series_uid(),
+        mode="w",
+    ) as cod:
+        result = cod.append(
+            [
+                Instance(
+                    dicom_uri="gs://source/source.dcm",
+                    transport_params={"client": source_client},
+                )
+            ]
+        )
+
+    assert len(result.new) == 1
+    assert clients_used == [source_client]

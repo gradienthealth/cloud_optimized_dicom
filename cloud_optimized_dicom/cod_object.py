@@ -429,21 +429,35 @@ class CODObject:
                 "Edit mode is for modifying existing instances in place, not adding new ones. "
                 "Use mode='a' or mode='w' to add instances."
             )
-        if isinstance(self.client, BlobStore):
-            # without a store, a gs:// instance would be fetched from real GCS
-            for instance in instances:
-                if instance.blob_store is None:
-                    instance.blob_store = self.blob_store
-        return append(
-            cod_object=self,
-            instances=instances,
-            delete_local_origin=delete_local_origin,
-            treat_metadata_diffs_as_same=treat_metadata_diffs_as_same,
-            max_instance_size=max_instance_size,
-            max_series_size=max_series_size,
-            compress=compress,
-            verification=verification,
+        # Without a store or client of its own, a gs:// instance would be fetched
+        # from real GCS, so lend it this series' store for the append.
+        borrowers = (
+            [
+                instance
+                for instance in instances
+                if instance.blob_store is None
+                and "client" not in instance.transport_params
+            ]
+            if isinstance(self.client, BlobStore)
+            else []
         )
+        for instance in borrowers:
+            instance.blob_store = self.blob_store
+        try:
+            return append(
+                cod_object=self,
+                instances=instances,
+                delete_local_origin=delete_local_origin,
+                treat_metadata_diffs_as_same=treat_metadata_diffs_as_same,
+                max_instance_size=max_instance_size,
+                max_series_size=max_series_size,
+                compress=compress,
+                verification=verification,
+            )
+        finally:
+            # a store cannot be pickled, and instances must be
+            for instance in borrowers:
+                instance.blob_store = None
 
     @public_method(write_only=True)
     def redact_pixel_data(
