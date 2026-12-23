@@ -141,10 +141,13 @@ class Instance:
         if extension not in get_supported_compression_types():
             self.blob_store.download_to_file(self.dicom_uri, path)
             return
-        with tempfile.NamedTemporaryFile(suffix=extension) as compressed:
-            self.blob_store.download_to_file(self.dicom_uri, compressed.name)
+        # a failed download deletes its target file, which NamedTemporaryFile
+        # would then fail to delete itself
+        with tempfile.TemporaryDirectory() as temp_dir:
+            compressed_path = os.path.join(temp_dir, f"compressed{extension}")
+            self.blob_store.download_to_file(self.dicom_uri, compressed_path)
             with (
-                smart_open(compressed.name, "rb") as source,
+                smart_open(compressed_path, "rb") as source,
                 open(path, "wb") as local_file,
             ):
                 shutil.copyfileobj(source, local_file, _COPY_BUFFER_SIZE)

@@ -11,7 +11,7 @@ from typing import Iterator
 import numpy as np
 import pydicom
 import pytest
-from google.api_core.exceptions import PreconditionFailed
+from google.api_core.exceptions import NotFound, PreconditionFailed
 from google.cloud import storage
 from pydicom.pixels import pixel_array
 
@@ -635,3 +635,15 @@ def test_fetch_through_a_store_decompresses_by_extension(
 
     with open(instance.dicom_uri, "rb") as fetched:
         assert fetched.read() == data
+
+
+@pytest.mark.parametrize("name", ["missing.dcm", "missing.dcm.gz"])
+def test_fetch_through_a_store_raises_not_found(
+    gcs_client: storage.Client, datastore_path: str, name: str
+):
+    instance = Instance(
+        dicom_uri=f"{datastore_path}/source/{name}",
+        blob_store=GcsBlobStore(gcs_client),
+    )
+    with pytest.raises(NotFound):
+        instance.fetch()
