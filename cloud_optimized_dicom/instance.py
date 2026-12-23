@@ -48,7 +48,6 @@ _RELEASE_PATTERN = re.compile(r"(\d+)\.\d+\.\d+")
 
 
 def _is_loadable_release(version: str) -> bool:
-    """Whether this release can load an entry that release `version` wrote."""
     if not (match := _RELEASE_PATTERN.match(version)):
         return False
     return int(match[1]) <= int(_RELEASE_PATTERN.match(__version__)[1])
@@ -77,7 +76,7 @@ class Instance:
     # private internal fields
     _temp_file_path: str = None
     _dicom_metadata: Optional[DicomMetadata] = None
-    # Both None on an entry written before 3.0.0, until its header is extracted
+    # Both None unless release 3.0.0 or later extracted the header
     _header_exceptions: Optional[list[dict]] = None
     _version: Optional[str] = None
     _custom_offset_tables: dict = None
@@ -152,17 +151,14 @@ class Instance:
         self.validate()
 
     def validate(self):
-        """Open the instance, read the internal fields, and validate they match hints if provided.
+        """Read the UIDs, size, and checksum from the file, and check the hints against them.
 
-        Returns:
-            bool - True if the instance is valid
         Raises:
-            HintMismatchError if the instance is invalid.
+            HintMismatchError: If a hint does not match.
         """
         # populate all true values
         with self.open() as f:
-            # defer loading all tags (every tag is > 1 byte) bc we only need UIDs and pixeldata existence
-            # stop_before_pixels=True cannot be used here bc it prevents us from checking for pixeldata existence
+            # stop_before_pixels=True would hide whether PixelData exists
             with validation_mode_lock, pydicom.dcmread(f, defer_size=1) as ds:
                 self._instance_uid = getattr(ds, "SOPInstanceUID")
                 self._series_uid = getattr(ds, "SeriesInstanceUID")
@@ -439,23 +435,17 @@ class Instance:
         self.dicom_uri = f"{tar.name}://instances/{uid_for_uri}.dcm"
 
     def extract_metadata(self, output_uri: Optional[str] = None):
+        """Extract the header, its exceptions, and the offset tables from the file.
+
+        Args:
+            output_uri: Written into the metadata's pointers as the file's
+                location. Defaults to `dicom_uri`.
         """
-        Extract metadata from the instance, populating self._dicom_metadata,
-        self._header_exceptions, self._version and self._custom_offset_tables
-        """
-        # output_uri depends on the cod object that the instance is being appended to.
-        # Specifically, the tar_uri, as well as whether the UIDs are hashed or not.
-        # It is possible for extract_metadata() to be called before the instance is appended to a cod object,
-        # in which case we don't necessarily know the output_uri.
-        # Use dicom_uri as fallback if output_uri is not provided
         if output_uri is None:
             output_uri = self.dicom_uri
         with self.open() as f:
-            # Values are not deferred: every one is read below, and a deferred
-            # read would reopen the file each time.
             with validation_mode_lock, pydicom.dcmread(f) as ds:
-                # The header comes first because reading an element elsewhere
-                # would skip its validation.
+                # First, because reading an element elsewhere skips its validation
                 header = extract_header_json(ds, f, output_uri)
                 self._custom_offset_tables = get_multiframe_offset_tables(ds)
         self._dicom_metadata = DicomMetadata(header.elements)
@@ -619,10 +609,9 @@ class Instance:
         }
 
     def to_cod_dict(self) -> dict:
-        """Convert this instance to a dict under the rules its header was extracted with.
+        """Convert this instance to an entry versioned by the release that extracted its header.
 
-        A header extracted by release 3.0.0 or later gives an entry with that
-        release as `version`. An older one gives a v2.0 entry.
+        A header extracted before release 3.0.0 gives a v2.0 entry.
         """
         cod_dict = self.to_cod_dict_v2()
         if self._version is not None:
@@ -637,11 +626,10 @@ class Instance:
         """Convert an instance entry of any supported version to an Instance.
 
         Raises:
-            ValueError: If `version` is malformed, or is a release with a newer
-                major version than this one.
+            ValueError: If `version` is malformed, or has a newer major version
+                than this release.
         """
         version = instance_dict.get("version")
-        # The first entries had the v1.0 layout and no version field.
         if version in ("1.0", None):
             return cls.from_cod_dict_v1(instance_dict, uid_hash_func=uid_hash_func)
         if version == "2.0":
@@ -694,7 +682,6 @@ class Instance:
     def from_cod_dict_v2(
         cls, instance_dict: dict, uid_hash_func: Optional[Callable] = None
     ) -> "Instance":
-        """Convert a COD Metadata v2.0 dict to an Instance."""
         if (found_version := instance_dict.get("version")) != "2.0":
             logger.warning(f"Expected version 2.0, but got {found_version}")
         return cls._from_compressed_entry(instance_dict, uid_hash_func)
@@ -703,7 +690,7 @@ class Instance:
     def _from_compressed_entry(
         cls, instance_dict: dict, uid_hash_func: Optional[Callable]
     ) -> "Instance":
-        """Loads the fields that v2.0 entries and later ones share."""
+        """Load an entry, except its version and header exceptions."""
         byte_offsets = (
             instance_dict["headers"]["start_byte"],
             instance_dict["headers"]["end_byte"],

@@ -254,7 +254,7 @@ An entry accounts for every header element. It has the v2.0 fields below, plus `
 - `vr`: the VR the file gives, or the one looked up for the tag if the file gives none or `UN`.
 - `length`: the value's length in bytes.
 - `reason`:
-  - `invalid`: pydicom's strict reading rejects the value, or accepts it but would write it wrongly, such as a number of the wrong length. `raw` holds its original bytes, base64-encoded, unless `metadata` has a pointer with an `offset` for it. `metadata` also holds the value if it can be written as its VR without changing a number. Text in a `DS` or `IS`, for example, is only in `raw`.
+  - `invalid`: pydicom's strict reading rejects the value, or accepts it but would write it wrongly, such as a number of the wrong length. `raw` holds its original bytes, base64-encoded, unless `metadata` has a pointer with an `offset` for it. A File Meta value can lack its padding byte in `raw` and `length`. `metadata` also holds the value if it can be written as its VR without changing a number. Text in a `DS` or `IS`, for example, is only in `raw`.
   - `large`: a binary value over 768 bytes. `metadata` holds a pointer to it.
 
 `PixelData`, `FloatPixelData` and `DoubleFloatPixelData` are never listed.

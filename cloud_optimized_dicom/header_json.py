@@ -1,8 +1,6 @@
 """Converts a DICOM header to JSON and lists each value the JSON does not hold.
 
-The header follows the DICOM JSON Model. A value that breaks its VR's rules is
-kept, and a large binary value becomes a pointer into the file. Both are listed
-as header exceptions; the README's "Header exceptions" section specifies them.
+The README's "Header exceptions" section specifies the list.
 """
 
 import base64
@@ -25,13 +23,11 @@ from cloud_optimized_dicom.config import logger
 
 PIXEL_DATA_TAGS = frozenset({0x7FE00008, 0x7FE00009, 0x7FE00010})
 
-# pydicom measures the inline limit on the base64 text; 1024 characters hold
-# 768 bytes.
+# pydicom applies this limit to the base64 text, so it allows 768 bytes.
 _BASE64_INLINE_LIMIT = 1024
 _PIXEL_DATA_HEAD_SIZE = 512
 _COMPARE_CHUNK_SIZE = 2**20
 
-# The VRs whose value the DICOM JSON Model writes as bytes.
 _BINARY_VRS = (BYTES_VR | AMBIGUOUS_VR) - {VR.US_SS}
 
 _NUMBER_SIZES = {
@@ -46,20 +42,20 @@ _NUMBER_SIZES = {
     VR.UV: 8,
 }
 
-# pydicom's validation mode is global to the process. While one thread has it
-# switched, a file read by another would be checked under the wrong mode.
+# pydicom's validation mode is process-global, so hold this to change it or to
+# read elements.
 validation_mode_lock = threading.Lock()
 
 
 @dataclass
 class HeaderJson:
-    """A header as DICOM JSON, with its exceptions.
+    """A DICOM header as JSON, with its exceptions.
 
     Attributes:
         elements: DICOM JSON Model dict, keyed by tag.
-        exceptions: One record per value that `elements` does not hold as a
-            whole, valid value: the data set's in file order, then those of
-            the File Meta Information.
+        exceptions: One record per value, other than pixel data, that
+            `elements` does not hold whole and valid. The data set's come
+            first, in file order, then the File Meta Information's.
     """
 
     elements: dict = field(default_factory=dict)
@@ -71,13 +67,13 @@ def extract_header_json(
 ) -> HeaderJson:
     """Converts `ds` and its File Meta Information to JSON.
 
-    Hold `validation_mode_lock` during the call. Call this before anything reads an element of `ds`: pydicom checks a value
-    only the first time it converts it.
+    Hold `validation_mode_lock` during the call, and call this before anything
+    reads an element of `ds`: pydicom validates a value only when it first
+    converts it.
 
     Args:
         ds: Dataset read from `file` without deferred values.
-        file: The open file, used to check each pointer.
-        uri: URI of the file, written into the pointers.
+        uri: Written into the pointers as the file's location.
     """
     writer = _HeaderWriter(file, uri)
     elements = writer.write_dataset(ds)
@@ -86,8 +82,6 @@ def extract_header_json(
 
 
 class _HeaderWriter:
-    """Converts datasets of one file, collecting exceptions as it goes."""
-
     def __init__(self, file: BinaryIO, uri: str):
         self._file = file
         self._uri = uri
@@ -96,17 +90,16 @@ class _HeaderWriter:
     def write_dataset(
         self, ds: pydicom.Dataset, *, origin: int = 0, parent_path: str = ""
     ) -> dict:
-        """Returns `ds` as a DICOM JSON dict.
+        """Returns `ds` as a DICOM JSON dict, adding to `exceptions`.
 
         Args:
-            ds: Dataset to convert.
             origin: File position that the positions in `ds` count from.
             parent_path: Path of the sequence item, with a trailing slash.
         """
         raw_elements = {tag: _get_unconverted(ds, tag) for tag in ds.keys()}
-        # Every element is read strictly before any is read leniently: a
-        # private element's VR depends on its creator element, so a creator
-        # already read leniently would hide that the private element failed.
+        # Read all strictly before any leniently: pydicom needs a private
+        # element's creator for its VR, and a creator already read leniently
+        # would hide the failure.
         rejected = _read_strictly(ds)
         elements = {}
         for tag, raw in raw_elements.items():
@@ -135,13 +128,13 @@ class _HeaderWriter:
             and raw.tag not in PIXEL_DATA_TAGS
             and len(raw.value or b"") % _NUMBER_SIZES.get(vr, 1)
         ):
-            # pydicom accepts a number of the wrong length, under another VR.
+            # pydicom accepts a number of the wrong length under another VR.
             is_invalid = True
             if element is not None and not _is_large_binary(element):
                 element = None
         exception = {"path": path, "vr": _to_dicom_vr(vr), "reason": "invalid"}
         if is_invalid:
-            # Listed before the elements nested in it, to keep file order.
+            # Before the elements nested in it, to keep file order.
             self._list(raw.tag, exception)
 
         if element is not None and isinstance(element.value, pydicom.Sequence):
@@ -192,8 +185,6 @@ class _HeaderWriter:
             if self._is_at(position, value):
                 pointer["offset"] = position
             else:
-                # Expected in a deflated file, where positions count through
-                # the inflated data set.
                 logger.warning(
                     f"No file position for {element.tag} in {self._uri}: "
                     "its bytes are not stored as is"
@@ -215,29 +206,28 @@ class _HeaderWriter:
 
 
 def _get_unconverted(ds: pydicom.Dataset, tag: BaseTag) -> RawDataElement | DataElement:
-    # Without keep_deferred, pydicom takes an empty value for a deferred one
-    # and converts it.
+    # Without keep_deferred, pydicom converts an empty value.
     return ds.get_item(tag, keep_deferred=True)
 
 
 def _read_strictly(ds: pydicom.Dataset) -> set[BaseTag]:
     """Converts each element of `ds`, returning the tags pydicom rejects.
 
-    A rejected element stays raw in `ds`.
+    An element that fails to convert stays raw in `ds`.
     """
     rejected = set()
     with pydicom.config.strict_reading():
         for tag in list(ds.keys()):
             element = _get_unconverted(ds, tag)
             if isinstance(element, DataElement):
-                # dcmread already converted it, checking nothing.
+                # dcmread converted it without validating it.
                 if not _is_valid_uid_element(element):
                     rejected.add(tag)
                 continue
             try:
                 ds[tag]
             except Exception:
-                # pydicom raises many unrelated types for a value it rejects.
+                # pydicom raises many unrelated types on a malformed value.
                 rejected.add(tag)
     return rejected
 
@@ -296,7 +286,7 @@ def _to_faithful_json(
         ):
             return None
     except Exception:
-        # The converters raise many unrelated types on a malformed value.
+        # pydicom raises many unrelated types on a malformed value.
         return None
     element_json["vr"] = _to_dicom_vr(element.VR)
     return element_json
@@ -317,8 +307,7 @@ def _holds_numbers(vr: str, values: list, original: bytes) -> bool:
 def _original_bytes(raw: RawDataElement | DataElement) -> bytes:
     if isinstance(raw, RawDataElement):
         return raw.value or b""
-    # dcmread already converted this one: to UIDs, or to bytes if its length
-    # was wrong.
+    # dcmread already converted this one, so text is rebuilt without its padding.
     if isinstance(raw.value, bytes):
         return raw.value
     values = raw.value if isinstance(raw.value, MultiValue) else [raw.value]
@@ -331,9 +320,9 @@ def _declared_vr(
     raw: RawDataElement | DataElement,
     element: Optional[DataElement],
 ) -> str:
-    """Returns the VR the file gives, or else the one looked up for the tag."""
-    # pydicom gives a number of the wrong length the dictionary's VR, or UN on
-    # a private tag, so the converted element's VR comes second.
+    """Returns the file's VR, or the one looked up if that is missing or `UN`."""
+    # The file's VR comes first because pydicom changes the VR of a number of
+    # the wrong length.
     if raw.VR not in (None, VR.UN):
         return raw.VR
     if element is not None and element.VR != VR.UN:
@@ -348,5 +337,5 @@ def _declared_vr(
 
 
 def _to_dicom_vr(vr: str) -> str:
-    """Replaces pydicom's names for an undecided VR, such as `US or OW`."""
+    """Returns `vr`, or `UN` for an undecided one, such as `US or OW`."""
     return "UN" if vr in AMBIGUOUS_VR else str(vr)

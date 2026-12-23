@@ -100,7 +100,6 @@ def test_extract_metadata(local_instance_path: str, test_instance_uid: str):
 
 
 def test_extract_metadata_keeps_invalid_uids(local_instance_path: str):
-    """A UID that breaks the UI rules stays in the header JSON."""
     bad_study_uid = "1.2.840.01.2.3"  # leading zero component
     bad_series_uid = "1.2.840.10008.5.1.4.1.2.A"  # non-digit component
     bad_sop_uid = "1." + "2" * 70  # >64 chars

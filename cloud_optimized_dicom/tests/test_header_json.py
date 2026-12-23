@@ -1,4 +1,4 @@
-"""Tests the header JSON and its exceptions on made-up files, without GCS."""
+"""Tests the header JSON and its exceptions on generated files, without GCS."""
 
 import base64
 import hashlib
@@ -32,7 +32,6 @@ STUDY_UID, SERIES_UID, INSTANCE_UID = "1.2.1", "1.2.2", "1.2.3"
 UNDEFINED_LENGTH = 0xFFFFFFFF
 LONG_LENGTH_VRS = {"OB", "OW", "SQ", "UN", "UT"}
 
-# Invalid values whose JSON still says what the file says.
 FAITHFUL_CASES = {
     "LO over 64 characters": ("00081030", "LO", b"x" * 66, ["x" * 66]),
     "SH over 16 characters": ("00080050", "SH", b"y" * 18, ["y" * 18]),
@@ -42,7 +41,6 @@ FAITHFUL_CASES = {
     "IS written as a decimal": ("00200013", "IS", b"2.0 ", [2]),
     "IS over 32 bits": ("00200013", "IS", b"99999999999 ", [99999999999]),
 }
-# Invalid values that no JSON of their VR can hold, or that pydicom alters.
 UNFAITHFUL_CASES = {
     "DS text": ("00180050", "DS", b"abc "),
     "DS with one text value": ("00280030", "DS", b"0.5\\abc "),
@@ -77,7 +75,6 @@ UNFAITHFUL_CASES = {
     ),
 }
 
-# The README names these as the exceptions to what 2.3.1 omitted.
 MISSTATED_BY_2_3_1 = {
     "FD of a wrong length that reads as text",
     "FD of a wrong length, on a tag the dictionary calls US",
@@ -148,7 +145,7 @@ def test_nested_invalid_value_costs_only_itself(tmp_path: Path):
 
 
 def test_invalid_private_creator_lists_its_elements_too(tmp_path: Path):
-    """2.3.1 dropped both, since pydicom needs the creator for the VR."""
+    """pydicom needs the creator for a private element's VR."""
     instance = _extract(
         tmp_path,
         _element("00190010", "LO", b"S" * 70, implicit=True)
@@ -219,7 +216,6 @@ def test_threads_do_not_share_a_validation_mode(tmp_path: Path):
 def test_pointers_find_the_value_in_the_tar(
     tmp_path: Path, syntax: str, is_outer_undefined: bool, is_inner_undefined: bool
 ):
-    """One ranged read per pointer, at the top level and two sequences deep."""
     form = {
         "implicit": syntax == ImplicitVRLittleEndian,
         "order": ">" if syntax == ExplicitVRBigEndian else "<",
@@ -292,7 +288,6 @@ def test_pixel_data_keeps_its_pointer_and_is_not_listed(tmp_path: Path):
 
 
 def test_large_private_number_of_a_wrong_length_keeps_a_pointer(tmp_path: Path):
-    """An UN value can be of any size, so its bytes stay out of the record."""
     value = b"\1" * 100_002
     instance = _extract(
         tmp_path,
@@ -357,7 +352,7 @@ def test_unreadable_sequence_is_listed_under_the_dictionary_vr(tmp_path: Path):
 
 @pytest.mark.parametrize("method", ["validate", "extract_metadata"])
 def test_reading_waits_for_another_threads_validation_mode(tmp_path: Path, method: str):
-    """Under strict validation, neither the UID nor the character set reads."""
+    """Strict validation would reject this file's UID and character set."""
     path = _write_file(
         tmp_path, _element("00080005", "CS", b"ISO_IR 999"), study_uid="1.2.01"
     )
@@ -381,7 +376,7 @@ def test_pixel_data_under_a_number_vr_keeps_its_pointer(tmp_path: Path):
 
 
 def test_list_shows_what_2_3_1_omitted(tmp_path: Path):
-    """Applies the README's rule to the list and compares it with the old writer."""
+    """Checks the README's rule for what older releases omitted."""
     body = _element("00080005", "CS", b"ISO_IR 192")
     cases = [case[:3] for case in FAITHFUL_CASES.values()]
     cases += [
@@ -393,7 +388,6 @@ def test_list_shows_what_2_3_1_omitted(tmp_path: Path):
     by_tag["00280008"] = ("00280008", "IS", b"1.0 ")
     by_tag["00111010"] = ("00111010", "OB", b"\1" * 2000)
     by_tag["7FE00010"] = ("7FE00010", "OW", b"ab" * 1000)
-    # One nested value costs 2.3.1 its whole sequence.
     sequence = _sequence("00400275", [_element("00400009", "SH", b"q" * 18)])
     pixel_data = by_tag.pop("7FE00010")
     body += b"".join(_element(*by_tag[tag]) for tag in sorted(by_tag))
@@ -476,7 +470,6 @@ def _count_exceptions(path: Path) -> int:
 
 
 def _entry(instance: Instance) -> dict:
-    # Through JSON, as a sidecar is.
     return json.loads(json.dumps(instance.to_cod_dict()))
 
 
@@ -512,11 +505,10 @@ def _at_path(header: dict, path: str) -> dict:
 
 
 def _write_as_2_3_1(path: Path) -> dict:
-    """The header conversion of release 2.3.1."""
     with pydicom.dcmread(path) as ds:
         uids = {tag: ds[tag].value for tag in ("0020000D", "0020000E", "00080018")}
     with pydicom.dcmread(path, defer_size=1024) as ds:
-        # Its offset table code read this element before the conversion.
+        # 2.3.1 read this element before converting the header.
         ds.NumberOfFrames
         header = ds.to_json_dict(
             bulk_data_element_handler=lambda element: {"uri": URI},
@@ -535,10 +527,7 @@ def _write_file(
     study_uid: str = STUDY_UID,
     meta: dict | None = None,
 ) -> Path:
-    """Writes a file whose dataset is the three UIDs followed by `body`.
-
-    `body` goes in as bytes, so no writer-side validation can touch it.
-    """
+    """Writes a file whose dataset is the three UIDs followed by `body`."""
     file_meta = FileMetaDataset()
     file_meta.TransferSyntaxUID = syntax
     file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.2"

@@ -145,7 +145,11 @@ class SeriesMetadata:
     def from_dict(
         cls, series_metadata_dict: dict, uid_hash_func: Optional[Callable] = None
     ) -> "SeriesMetadata":
-        """Class method to create an instance from a dictionary."""
+        """Load a series from its JSON dict.
+
+        `series_metadata_dict` is modified and kept by the result, so do not
+        reuse it.
+        """
         # retrieve the study and series UIDs (might be de-identified)
         if "deid_study_uid" in series_metadata_dict:
             is_hashed = True
@@ -164,7 +168,6 @@ class SeriesMetadata:
                 instance_dict, uid_hash_func=uid_hash_func
             )
 
-        # Treat any remaining keys as metadata fields
         metadata_fields = series_metadata_dict
 
         return cls(
