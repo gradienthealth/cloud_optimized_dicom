@@ -67,6 +67,8 @@ UNFAITHFUL_CASES = {
     ),
     "AT of a wrong length": ("00280009", "AT", b"\1\2\3\4\5\6"),
     "AT with half a tag left over": ("00280009", "AT", b"\1\2\3\4\5\6\7\10\11\12"),
+    "FD holding NaN": ("00189073", "FD", struct.pack("<2d", 1.5, float("nan"))),
+    "FL holding infinity": ("00089459", "FL", struct.pack("<f", float("inf"))),
     "DS too large for a float": ("00180050", "DS", b"1e400 "),
     "IS that a float comparison would pass": (
         "00200013",
@@ -80,6 +82,8 @@ MISSTATED_BY_2_3_1 = {
     "FD of a wrong length, on a tag the dictionary calls US",
     "FD of a wrong length, on a tag the dictionary calls OW",
     "AT with half a tag left over",
+    "FD holding NaN",
+    "FL holding infinity",
     "DS too large for a float",
 }
 

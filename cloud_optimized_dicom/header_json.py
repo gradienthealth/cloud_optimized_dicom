@@ -274,8 +274,8 @@ def _to_faithful_json(
         return None
     try:
         element_json = element.to_json_dict(None, _BASE64_INLINE_LIMIT)
-        if element.VR == VR.DS:
-            # Raises on a number too large for a float.
+        if element.VR in (VR.DS, VR.FD, VR.FL):
+            # Raises on NaN and infinity, which JSON has no number for.
             json.dumps(element_json, allow_nan=False)
         if (
             is_invalid

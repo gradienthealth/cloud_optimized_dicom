@@ -254,12 +254,12 @@ An entry accounts for every header element. It has the v2.0 fields below, plus `
 - `vr`: the VR the file gives, or the one looked up for the tag if the file gives none or `UN`.
 - `length`: the value's length in bytes.
 - `reason`:
-  - `invalid`: pydicom's strict reading rejects the value, or accepts it but would write it wrongly, such as a number of the wrong length. `raw` holds its original bytes, base64-encoded, unless `metadata` has a pointer with an `offset` for it. A File Meta value can lack its padding byte in `raw` and `length`. `metadata` also holds the value if it can be written as its VR without changing a number. Text in a `DS` or `IS`, for example, is only in `raw`.
+  - `invalid`: pydicom's strict reading rejects the value, or accepts it but would write it wrongly, such as a number of the wrong length. `raw` holds its original bytes, base64-encoded, unless `metadata` has a pointer with an `offset` for it. A File Meta value can lack its padding byte in `raw` and `length`. `metadata` also holds the value if it can be written as its VR without changing a number. Text in a `DS` or `IS`, for example, is only in `raw`, and so is an `FD` or `FL` holding NaN or infinity, which JSON cannot express.
   - `large`: a binary value over 768 bytes. `metadata` holds a pointer to it.
 
 `PixelData`, `FloatPixelData` and `DoubleFloatPixelData` are never listed.
 
-Releases before 3.0.0 omitted the top-level element of every `invalid` path, except in group `0002`, the study, series and SOP instance UIDs, and `NumberOfFrames` on an instance with pixel data. In rare cases they wrote a wrong value instead of omitting it: an `AT` or binary number of the wrong length, or a `DS` too large for a float. For a binary number of the wrong length on a private tag, or on one whose dictionary VR is binary, the bytes they wrote are right and only the VR is lost.
+Releases before 3.0.0 omitted the top-level element of every `invalid` path, except in group `0002`, the study, series and SOP instance UIDs, and `NumberOfFrames` on an instance with pixel data. In rare cases they wrote a wrong value instead of omitting it: an `AT` or binary number of the wrong length, a `DS` too large for a float, or an `FD` or `FL` holding NaN or infinity, which made the entry's JSON invalid. For a binary number of the wrong length on a private tag, or on one whose dictionary VR is binary, the bytes they wrote are right and only the VR is lost.
 
 Bytes that pydicom's parser skips are not accounted for in any release: all but the last copy of a repeated tag, whatever follows a misplaced delimiter, and fewer than 8 stray bytes at the end of an item or of the file.
 
