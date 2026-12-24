@@ -247,11 +247,54 @@ A codec failure in the re-encode never drops an instance: the original bytes are
 
 # Metadata format
 
-COD supports two metadata formats: v1.0 (legacy) and v2.0 (current). The formats differ primarily in how DICOM metadata is stored and whether certain fields are explicitly indexed.
+Each instance entry has a `version`. From release 3.0.0 on, it is the COD release that extracted the instance's header, such as `"3.0.0"`. Entries written before that carry the format number `"2.0"` or `"1.0"`, or no version at all, which reads as `"1.0"`.
 
-## Metadata v2.0 (Current)
+An entry keeps its version until its header is extracted again, so a series can hold entries from several releases. A release loads entries up to its own major version and refuses a newer one, so any change that an older release would misread or drop needs a major version bump. Compare versions by number, not as text or by equality: every patch release writes a new one.
 
-Version 2.0 introduces several optimizations:
+## Metadata from release 3.0.0 (Current)
+
+An entry accounts for every header element. It has the v2.0 fields below, plus `header_exceptions`:
+```json
+{
+  /* all v2.0 fields */
+  "version": "3.0.0",
+  "header_exceptions": [
+    {"path": "00180050", "vr": "DS", "reason": "invalid", "length": 4, "raw": "YWJjIA=="},
+    {"path": "00400275/0/00111012", "vr": "OB", "reason": "large", "length": 1500}
+  ]
+}
+```
+
+### Header exceptions
+
+`header_exceptions` lists each value that `metadata` does not hold as a whole, valid value. It is empty when there are none.
+
+- `path`: the element's tag. Inside a sequence, the path alternates tags and item positions, counted from 0.
+- `vr`: the VR the file gives, or the one looked up for the tag if the file gives none or `UN`.
+- `length`: the value's length in bytes.
+- `reason`:
+  - `invalid`: pydicom's strict reading rejects the value, or accepts it but would write it wrongly, such as a number of the wrong length. `raw` holds its original bytes, base64-encoded, unless `metadata` has a pointer with an `offset` for it. A File Meta value can lack its padding byte in `raw` and `length`. `metadata` also holds the value if it can be written as its VR without changing a number. Text in a `DS` or `IS`, for example, is only in `raw`, and so is an `FD` or `FL` holding NaN or infinity, which JSON cannot express.
+  - `large`: a binary value over 768 bytes. `metadata` holds a pointer to it.
+
+`PixelData`, `FloatPixelData` and `DoubleFloatPixelData` are never listed.
+
+Releases before 3.0.0 omitted the top-level element of every `invalid` path, except in group `0002`, the study, series and SOP instance UIDs, and `NumberOfFrames` on an instance with pixel data. In rare cases they wrote a wrong value instead of omitting it: an `AT` or binary number of the wrong length, a `DS` too large for a float, or an `FD` or `FL` holding NaN or infinity, which made the entry's JSON invalid. For a binary number of the wrong length on a private tag, or on one whose dictionary VR is binary, the bytes they wrote are right and only the VR is lost.
+
+Bytes that pydicom's parser skips are not accounted for in any release: all but the last copy of a repeated tag, whatever follows a misplaced delimiter, and fewer than 8 stray bytes at the end of an item or of the file.
+
+### Pointers to large values
+
+```json
+"00111012": {"vr": "OB", "BulkDataURI": {"uri": "gs://.../series.tar://instances/{instance_uid}.dcm", "offset": 5120, "length": 1500, "sha256": "<hex digest>"}}
+```
+
+`offset` counts from the instance's first byte. To fetch the value from the tar, read `length` bytes from `headers.start_byte + offset` and check them against `sha256`. A file in the deflated transfer syntax has no `offset`, because the value's bytes are compressed in the tar.
+
+The three pixel data elements have `uri` and `head` instead, where `head` is the first 512 bytes decoded as UTF-8.
+
+## Metadata v2.0 (Legacy)
+
+Version 2.0 introduced several optimizations:
 - **Compressed metadata**: DICOM metadata is zstandard-compressed and base64-encoded to reduce storage size (typically achieves 5-10x compression on JSON)
 - **Explicit UID indexing**: Study, Series, and Instance UIDs are stored as top-level fields for faster querying without decompression
 - **Explicit pixeldata flag**: `has_pixeldata` boolean stored at top level
@@ -310,14 +353,14 @@ Instance metadata structure (within `cod.instances`):
 
 ## Complete COD Object Structure
 
-Both versions use the same overall structure:
+All versions use the same overall structure:
 ```json
 {
   "deid_study_uid": "deid(StudyInstanceUID)",
   "deid_series_uid": "deid(SeriesInstanceUID)",
   "cod": {
     "instances": {
-      "deid(SOPInstanceUID)": { /* instance metadata (v1 or v2 format) */ }
+      "deid(SOPInstanceUID)": { /* instance metadata */ }
     }
   },
   "thumbnail": {

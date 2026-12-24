@@ -87,7 +87,7 @@ Config lives in `release-please-config.json` and `.release-please-manifest.json`
 
 **SeriesMetadata** (`series_metadata.py`)
 - Wraps the JSON metadata structure for a series
-- Handles both v1.0 (uncompressed) and v2.0 (zstandard-compressed) metadata formats
+- Handles v1.0 (uncompressed) entries, v2.0 (zstandard-compressed) entries, and entries versioned by release
 - Provides instance management and metadata serialization
 
 **DicomMetadata** (`instance_metadata.py`)
@@ -137,6 +137,8 @@ Config lives in `release-please-config.json` and `.release-please-manifest.json`
 **Metadata Versions**
 - v1.0: Uncompressed DICOM JSON dict, UIDs parsed from metadata
 - v2.0: Zstandard-compressed metadata, explicit UID/pixeldata indexing, ~5-10x size reduction
+- 3.0.0 on: `version` is the COD release that extracted the header, and `header_exceptions` lists each value the header JSON does not hold whole and valid. See the README's "Metadata format" section
+- A build from `main` stamps the last released version, so never write real data with an unreleased build
 
 ### Project Structure
 
@@ -145,6 +147,7 @@ cloud_optimized_dicom/
 ├── cod_object.py          # Main CODObject class
 ├── blob_store/            # BlobStore ABC, GcsBlobStore, FakeBlobStore
 ├── instance.py            # Instance representation
+├── header_json.py         # DICOM header to JSON, listing what it does not hold
 ├── instance_metadata.py   # Instance-level metadata handling
 ├── series_metadata.py     # Series-level metadata handling
 ├── append.py              # Instance appending logic
