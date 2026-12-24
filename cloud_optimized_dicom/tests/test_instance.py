@@ -12,12 +12,11 @@ import numpy as np
 import pydicom
 import pytest
 from google.api_core.exceptions import NotFound, PreconditionFailed
-from google.cloud import storage
 from pydicom.pixels import pixel_array
 
 import cloud_optimized_dicom.instance
 from cloud_optimized_dicom.append import _compress_instances, append
-from cloud_optimized_dicom.blob_store import GcsBlobStore
+from cloud_optimized_dicom.blob_store import BlobStore
 from cloud_optimized_dicom.instance import Instance
 from cloud_optimized_dicom.tests.conftest import synthetic_image, write_encoded_image
 from cloud_optimized_dicom.transcode import (
@@ -594,42 +593,76 @@ def _tar_nested_instance(path: str, tmp_path) -> Instance:
     return Instance(dicom_uri=f"{tmp_path / 'series'}.tar://instances/nested.dcm")
 
 
+def test_delete_dependencies_keeps_a_dependency_whose_crc32c_differs(
+    blob_store: BlobStore, datastore_path: str, local_instance_path: str
+):
+    """A lone dependency is taken to be the instance's own P10 file, so one whose
+    bytes no longer match the instance is left in place."""
+    dependency_uri = f"{datastore_path}/source/changed.dcm"
+    blob_store.upload_bytes(dependency_uri, b"not the instance's bytes")
+    instance = Instance(
+        dicom_uri=local_instance_path,
+        dependencies=[dependency_uri],
+        blob_store=blob_store,
+    )
+
+    instance.delete_dependencies(validate_blob_hash=True)
+
+    assert blob_store.exists(dependency_uri)
+
+
+def test_delete_dependencies_deletes_a_dependency_whose_crc32c_matches(
+    blob_store: BlobStore, datastore_path: str, local_instance_path: str
+):
+    dependency_uri = f"{datastore_path}/source/original.dcm"
+    blob_store.upload_file(dependency_uri, local_instance_path)
+    instance = Instance(
+        dicom_uri=local_instance_path,
+        dependencies=[dependency_uri],
+        blob_store=blob_store,
+    )
+
+    instance.delete_dependencies(validate_blob_hash=True)
+
+    assert not blob_store.exists(dependency_uri)
+
+
 def test_delete_dependencies_keeps_a_file_replaced_after_its_hash_was_checked(
-    gcs_client: storage.Client,
+    blob_store: BlobStore,
     datastore_path: str,
     local_instance_path: str,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    store = GcsBlobStore(gcs_client)
     dependency_uri = f"{datastore_path}/source/replaced.dcm"
-    store.upload_file(dependency_uri, local_instance_path)
+    blob_store.upload_file(dependency_uri, local_instance_path)
     instance = Instance(
-        dicom_uri=local_instance_path, dependencies=[dependency_uri], blob_store=store
+        dicom_uri=local_instance_path,
+        dependencies=[dependency_uri],
+        blob_store=blob_store,
     )
-    stat = store.stat
+    stat = blob_store.stat
 
     def stat_then_replace(uri):
         checked = stat(uri)
-        store.upload_bytes(uri, b"new file")
+        blob_store.upload_bytes(uri, b"new file")
         return checked
 
-    monkeypatch.setattr(store, "stat", stat_then_replace)
+    monkeypatch.setattr(blob_store, "stat", stat_then_replace)
 
     with pytest.raises(PreconditionFailed):
         instance.delete_dependencies(validate_blob_hash=True)
 
-    assert store.read_bytes(dependency_uri) == b"new file"
+    assert blob_store.read_bytes(dependency_uri) == b"new file"
 
 
 def test_fetch_through_a_store_decompresses_by_extension(
-    gcs_client: storage.Client, datastore_path: str, local_instance_path: str
+    blob_store: BlobStore, datastore_path: str, local_instance_path: str
 ):
-    store = GcsBlobStore(gcs_client)
     uri = f"{datastore_path}/source/compressed.dcm.gz"
     with open(local_instance_path, "rb") as original:
         data = original.read()
-    store.upload_bytes(uri, gzip.compress(data))
-    instance = Instance(dicom_uri=uri, blob_store=store)
+    blob_store.upload_bytes(uri, gzip.compress(data))
+    instance = Instance(dicom_uri=uri, blob_store=blob_store)
 
     instance.fetch()
 
@@ -639,11 +672,11 @@ def test_fetch_through_a_store_decompresses_by_extension(
 
 @pytest.mark.parametrize("name", ["missing.dcm", "missing.dcm.gz"])
 def test_fetch_through_a_store_raises_not_found(
-    gcs_client: storage.Client, datastore_path: str, name: str
+    blob_store: BlobStore, datastore_path: str, name: str
 ):
     instance = Instance(
         dicom_uri=f"{datastore_path}/source/{name}",
-        blob_store=GcsBlobStore(gcs_client),
+        blob_store=blob_store,
     )
     with pytest.raises(NotFound):
         instance.fetch()
