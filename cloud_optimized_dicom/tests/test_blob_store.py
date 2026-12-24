@@ -1,28 +1,38 @@
-"""Contract tests for `BlobStore`."""
+"""Tests of the `BlobStore` contract on GCS and the fake, and of `CODObject.append` on the fake."""
 
 import gzip
 import io
 import os
+import pickle
 
 import pytest
-from google.api_core.exceptions import NotFound, PreconditionFailed
-from google.cloud import storage
+from google.api_core.exceptions import (
+    NotFound,
+    PreconditionFailed,
+    RequestRangeNotSatisfiable,
+)
 from google.cloud.storage.constants import NEARLINE_STORAGE_CLASS
 
-from cloud_optimized_dicom.blob_store import BlobStore, GcsBlobStore
+import cloud_optimized_dicom.instance
+from cloud_optimized_dicom.blob_store import BlobStore, FakeBlobStore, GcsBlobStore
+from cloud_optimized_dicom.cod_object import CODObject
+from cloud_optimized_dicom.instance import Instance
 from cloud_optimized_dicom.tests.conftest import DATASTORE_BASE
 from cloud_optimized_dicom.utils import delete_uploaded_blobs, generate_ptr_crc32c
 
 
-@pytest.fixture
-def store(gcs_client: storage.Client) -> BlobStore:
-    return GcsBlobStore(gcs_client)
+@pytest.fixture(params=["fake", "gcs"])
+def store(request: pytest.FixtureRequest) -> BlobStore:
+    if request.param == "fake":
+        return FakeBlobStore()
+    return GcsBlobStore(request.getfixturevalue("gcs_client"))
 
 
 @pytest.fixture
-def prefix(gcs_client: storage.Client, worker_namespace: str) -> str:
+def prefix(store: BlobStore, worker_namespace: str) -> str:
     path = f"{DATASTORE_BASE}/{worker_namespace}/blob_store"
-    delete_uploaded_blobs(gcs_client, [path])
+    if isinstance(store, GcsBlobStore):
+        delete_uploaded_blobs(store.client, [path])
     return path
 
 
@@ -110,6 +120,24 @@ def test_range_of_a_gzip_encoded_object_is_the_stored_bytes(
     assert range_path.read_bytes() == compressed[4:16]
 
 
+def test_range_past_the_end_raises(store: BlobStore, prefix: str, tmp_path):
+    uri = f"{prefix}/object.bin"
+    store.upload_bytes(uri, b"0123456789")
+
+    with pytest.raises(RequestRangeNotSatisfiable):
+        store.download_to_file(uri, str(tmp_path / "range"), start=10, end=12)
+
+
+@pytest.mark.parametrize("uri", ["bucket/object", "s3://bucket/object"])
+def test_only_gs_uris_are_accepted(store: BlobStore, uri: str):
+    with pytest.raises(ValueError):
+        store.stat(uri)
+    with pytest.raises(ValueError):
+        store.upload_bytes(uri, b"data")
+    with pytest.raises(ValueError):
+        list(store.list_uris(uri))
+
+
 def test_upload_file_sets_storage_class(store: BlobStore, prefix: str, tmp_path):
     uri = f"{prefix}/series.tar"
     local_path = tmp_path / "series.tar"
@@ -156,3 +184,54 @@ def test_list_uris_filters_by_prefix(store: BlobStore, prefix: str):
         f"{prefix}/studies/a/series/1.tar",
         f"{prefix}/studies/a/series/2.tar",
     }
+
+
+def test_append_fetches_remote_instances_from_the_series_store(
+    local_instance_path: str,
+):
+    store = FakeBlobStore()
+    probe = Instance(dicom_uri=local_instance_path)
+    store.upload_file("gs://bucket/source.dcm", local_instance_path)
+    with CODObject(
+        client=store,
+        datastore_path="gs://bucket/datastore",
+        study_uid=probe.study_uid(),
+        series_uid=probe.series_uid(),
+        mode="w",
+    ) as cod:
+        result = cod.append([Instance(dicom_uri="gs://bucket/source.dcm")])
+
+    assert len(result.new) == 1
+    pickle.dumps(result.new[0])
+
+
+def test_append_fetches_with_the_client_an_instance_brings(
+    local_instance_path: str, monkeypatch: pytest.MonkeyPatch
+):
+    source_client = object()
+    clients_used = []
+
+    def open_source(uri, mode, transport_params):
+        clients_used.append(transport_params["client"])
+        return open(local_instance_path, mode)
+
+    monkeypatch.setattr(cloud_optimized_dicom.instance, "smart_open", open_source)
+    probe = Instance(dicom_uri=local_instance_path)
+    with CODObject(
+        client=FakeBlobStore(),
+        datastore_path="gs://bucket/datastore",
+        study_uid=probe.study_uid(),
+        series_uid=probe.series_uid(),
+        mode="w",
+    ) as cod:
+        result = cod.append(
+            [
+                Instance(
+                    dicom_uri="gs://source/source.dcm",
+                    transport_params={"client": source_client},
+                )
+            ]
+        )
+
+    assert len(result.new) == 1
+    assert clients_used == [source_client]

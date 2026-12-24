@@ -12,7 +12,7 @@ from ratarmountcore.mountsource.factory import open_mount_source as rmc_open
 
 import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom.append import append
-from cloud_optimized_dicom.blob_store import GcsBlobStore
+from cloud_optimized_dicom.blob_store import BlobStore, as_blob_store
 from cloud_optimized_dicom.bounding_box import PixelRedaction
 from cloud_optimized_dicom.config import logger
 from cloud_optimized_dicom.edit import EditState, _validate_and_repack_for_edit
@@ -56,7 +56,7 @@ class CODObject:
 
     Parameters:
         datastore_path: str - The path to the datastore file for this series.
-        client: storage.Client - The client to use to interact with the datastore.
+        client: storage.Client | BlobStore - The GCS client or `BlobStore` to reach the datastore through.
         study_uid: str - The study_uid of the series.
         series_uid: str - The series_uid of the series.
         mode: str - Access mode: "r" for read-only, "w" for write (overwrite), "a" for append, "e" for edit.
@@ -84,7 +84,7 @@ class CODObject:
         self,
         # fields user must set
         datastore_path: str,
-        client: storage.Client,
+        client: Union[storage.Client, BlobStore],
         study_uid: str,
         series_uid: str,
         mode: Literal["r", "w", "a", "e"] = None,
@@ -119,7 +119,7 @@ class CODObject:
         self._sync_on_exit = sync_on_exit
         self.datastore_path = datastore_path
         self.client = client
-        self.blob_store = GcsBlobStore(client)
+        self.blob_store = as_blob_store(client)
         self.study_uid = study_uid
         self.series_uid = series_uid
         self._validate_uids()
@@ -419,7 +419,7 @@ class CODObject:
             max_series_size: float - The maximum size of the series to append, in gb.
             delete_local_origin: bool - If `True`, delete the local origin of the instances after appending.
             compress: bool - If `True`, re-encodes uncompressed and legacy lossless (JPEG Lossless, RLE) pixel data as JPEG2000Lossless during append; lossy and JPEG 2000 sources keep their encoding. See `Instance.compress`.
-            dirty: bool - Must be `True` if the CODObject is "dirty" (i.e. `lock=False`).
+            dirty: bool - DEPRECATED. Has no effect.
             verification: Verification | str - How much of the re-encode is decoded back and checked: "off", "per-series" (default) or "full". See `transcode.Verification`.
         """
         if self.mode == "e":
@@ -428,16 +428,34 @@ class CODObject:
                 "Edit mode is for modifying existing instances in place, not adding new ones. "
                 "Use mode='a' or mode='w' to add instances."
             )
-        return append(
-            cod_object=self,
-            instances=instances,
-            delete_local_origin=delete_local_origin,
-            treat_metadata_diffs_as_same=treat_metadata_diffs_as_same,
-            max_instance_size=max_instance_size,
-            max_series_size=max_series_size,
-            compress=compress,
-            verification=verification,
+        # A gs:// instance with no store or client of its own is fetched from real GCS.
+        borrowers = (
+            [
+                instance
+                for instance in instances
+                if instance.blob_store is None
+                and "client" not in instance.transport_params
+            ]
+            if isinstance(self.client, BlobStore)
+            else []
         )
+        for instance in borrowers:
+            instance.blob_store = self.blob_store
+        try:
+            return append(
+                cod_object=self,
+                instances=instances,
+                delete_local_origin=delete_local_origin,
+                treat_metadata_diffs_as_same=treat_metadata_diffs_as_same,
+                max_instance_size=max_instance_size,
+                max_series_size=max_series_size,
+                compress=compress,
+                verification=verification,
+            )
+        finally:
+            # An instance holding a store cannot be pickled.
+            for instance in borrowers:
+                instance.blob_store = None
 
     @public_method(write_only=True)
     def redact_pixel_data(
@@ -975,7 +993,7 @@ class CODObject:
     def from_uri(
         cls,
         uri: str,
-        client: storage.Client,
+        client: Union[storage.Client, BlobStore],
         mode: Literal["r", "w", "a", "e"],
         hashed_uids: bool,
         create_if_missing: bool,
@@ -986,7 +1004,7 @@ class CODObject:
 
         Args:
             uri: str - The URI of the CODObject.
-            client: storage.Client - The GCS client.
+            client: storage.Client | BlobStore - The GCS client or `BlobStore` to reach the datastore through.
             mode: str - Access mode: "r" for read-only, "w" for write (overwrite), "a" for append, "e" for edit.
             hashed_uids: bool - Whether UIDs are hashed.
             create_if_missing: bool - Whether to create if missing.
