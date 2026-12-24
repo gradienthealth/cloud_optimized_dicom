@@ -156,6 +156,29 @@ def test_invalid_private_creator_lists_its_elements_too(tmp_path: Path):
     assert {"00190010", "0019100C"} <= set(instance.metadata)
 
 
+def test_invalid_sequence_is_listed_before_its_elements(tmp_path: Path):
+    """The invalid creator makes the sequence invalid too."""
+    nested = _element("00400009", "SH", b"q" * 18)
+    instance = _extract(
+        tmp_path,
+        _element("00190010", "LO", b"S" * 70) + _sequence("00191010", [nested]),
+    )
+    assert [r["path"] for r in instance._header_exceptions] == [
+        "00190010",
+        "00191010",
+        "00191010/0/00400009",
+    ]
+
+
+def test_invalid_number_of_frames_is_listed_with_pixel_data(tmp_path: Path):
+    """The offset tables read NumberOfFrames too, which must not hide it."""
+    instance = _extract(
+        tmp_path,
+        _element("00280008", "IS", b"1.0 ") + _element("7FE00010", "OW", b"ab" * 8),
+    )
+    assert instance._header_exceptions == [_invalid_record("00280008", "IS", b"1.0 ")]
+
+
 def test_invalid_creator_of_an_empty_element_is_listed(tmp_path: Path):
     """pydicom looks the creator up even to convert an empty element."""
     instance = _extract(
