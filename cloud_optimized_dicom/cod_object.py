@@ -6,14 +6,13 @@ from tempfile import mkdtemp
 from typing import Literal, Optional, Union
 
 import numpy as np
-from google.api_core.exceptions import NotFound
 from google.cloud import storage
 from google.cloud.storage.constants import STANDARD_STORAGE_CLASS
-from google.cloud.storage.retry import DEFAULT_RETRY
 from ratarmountcore.mountsource.factory import open_mount_source as rmc_open
 
 import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom.append import append
+from cloud_optimized_dicom.blob_store import BlobStore, as_blob_store
 from cloud_optimized_dicom.bounding_box import PixelRedaction
 from cloud_optimized_dicom.config import logger
 from cloud_optimized_dicom.edit import EditState, _validate_and_repack_for_edit
@@ -57,7 +56,7 @@ class CODObject:
 
     Parameters:
         datastore_path: str - The path to the datastore file for this series.
-        client: storage.Client - The client to use to interact with the datastore.
+        client: storage.Client | BlobStore - The GCS client or `BlobStore` to reach the datastore through.
         study_uid: str - The study_uid of the series.
         series_uid: str - The series_uid of the series.
         mode: str - Access mode: "r" for read-only, "w" for write (overwrite), "a" for append, "e" for edit.
@@ -75,7 +74,7 @@ class CODObject:
         create_if_missing: bool - If `False`, raise an error if series does not yet exist in the datastore.
             Forced to False when `mode="e"` (edit mode cannot create a series).
         temp_dir: str - If a temp_dir with data pertaining to this series already exists, provide it here.
-        override_errors: bool - If `True`, delete any existing error.log and upload a new one.
+        override_errors: bool - If `True`, delete any existing error.log instead of raising `ErrorLogExistsError`.
         empty_lock_override_age: float - If `None`, do not override a stale lock if it exists. If `float`, override a stale lock if it exists and is older than the given age (in hours).
         lock: bool - DEPRECATED. Use mode="r", mode="w", or mode="a" instead.
     """
@@ -85,7 +84,7 @@ class CODObject:
         self,
         # fields user must set
         datastore_path: str,
-        client: storage.Client,
+        client: Union[storage.Client, BlobStore],
         study_uid: str,
         series_uid: str,
         mode: Literal["r", "w", "a", "e"] = None,
@@ -120,23 +119,17 @@ class CODObject:
         self._sync_on_exit = sync_on_exit
         self.datastore_path = datastore_path
         self.client = client
+        self.blob_store = as_blob_store(client)
         self.study_uid = study_uid
         self.series_uid = series_uid
         self._validate_uids()
         self.hashed_uids = hashed_uids
         self.override_errors = override_errors
         self.lock_generation = None
-        # Edit-mode state (populated in __enter__ when mode='e', consumed in __exit__
-        # by edit._validate_and_repack_for_edit). None for any other mode.
         self._edit_state: Optional[EditState] = None
-        # check for error.log existence - if it exists, fail initialization
-        if (
-            error_log_blob := storage.Blob.from_string(
-                self.error_log_uri, client=self.client
-            )
-        ).exists():
+        if self.blob_store.exists(self.error_log_uri):
             if self.override_errors:
-                error_log_blob.delete()
+                self.blob_store.delete(self.error_log_uri)
                 logger.warning(f"Deleted existing error log: {self.error_log_uri}")
             else:
                 raise ErrorLogExistsError(
@@ -144,16 +137,13 @@ class CODObject:
                 )
         # Initialize _metadata before locker, since acquire() calls get_metadata()
         self._metadata = None
-        # Edit mode requires both remote metadata and tar to already exist. Verify
-        # this BEFORE acquiring the lock so a missing series doesn't leave a lock hanging.
+        # check before acquiring the lock: raising afterwards would leave it hanging
         if mode == "e":
-            if not storage.Blob.from_string(
-                self.metadata_uri, client=self.client
-            ).exists():
+            if not self.blob_store.exists(self.metadata_uri):
                 raise CODObjectNotFoundError(
                     f"COD:OBJECT_NOT_FOUND:{self.metadata_uri} (mode='e' requires existing series)"
                 )
-            if not storage.Blob.from_string(self.tar_uri, client=self.client).exists():
+            if not self.blob_store.exists(self.tar_uri):
                 raise CODObjectNotFoundError(
                     f"COD:OBJECT_NOT_FOUND:{self.tar_uri} (mode='e' requires existing tar)"
                 )
@@ -269,17 +259,18 @@ class CODObject:
 
     # Private implementations (no decorator, for internal use)
     def _get_metadata(self, create_if_missing: bool = True) -> SeriesMetadata:
-        """Private: Get the metadata for this series (bypasses public_method decorator)."""
+        """Get the metadata for this series, fetching it from the datastore on first use.
+
+        Raises:
+            CODObjectNotFoundError: If the series has no metadata in the datastore and `create_if_missing=False`.
+        """
         # early exit if metadata is already set
         if self._metadata is not None:
             return self._metadata
-        # fetch metadata from datastore
-        metadata_blob = storage.Blob.from_string(
-            uri=self.metadata_uri,
-            client=self.client,
-        )
-        if metadata_blob.exists():
-            self._metadata = SeriesMetadata.from_blob(metadata_blob)
+        if self.blob_store.exists(self.metadata_uri):
+            self._metadata = SeriesMetadata.from_bytes(
+                self.blob_store.read_bytes(self.metadata_uri)
+            )
         elif create_if_missing:
             self._metadata = SeriesMetadata(
                 study_uid=self.study_uid,
@@ -428,7 +419,7 @@ class CODObject:
             max_series_size: float - The maximum size of the series to append, in gb.
             delete_local_origin: bool - If `True`, delete the local origin of the instances after appending.
             compress: bool - If `True`, re-encodes uncompressed and legacy lossless (JPEG Lossless, RLE) pixel data as JPEG2000Lossless during append; lossy and JPEG 2000 sources keep their encoding. See `Instance.compress`.
-            dirty: bool - Must be `True` if the CODObject is "dirty" (i.e. `lock=False`).
+            dirty: bool - DEPRECATED. Has no effect.
             verification: Verification | str - How much of the re-encode is decoded back and checked: "off", "per-series" (default) or "full". See `transcode.Verification`.
         """
         if self.mode == "e":
@@ -437,16 +428,34 @@ class CODObject:
                 "Edit mode is for modifying existing instances in place, not adding new ones. "
                 "Use mode='a' or mode='w' to add instances."
             )
-        return append(
-            cod_object=self,
-            instances=instances,
-            delete_local_origin=delete_local_origin,
-            treat_metadata_diffs_as_same=treat_metadata_diffs_as_same,
-            max_instance_size=max_instance_size,
-            max_series_size=max_series_size,
-            compress=compress,
-            verification=verification,
+        # A gs:// instance with no store or client of its own is fetched from real GCS.
+        borrowers = (
+            [
+                instance
+                for instance in instances
+                if instance.blob_store is None
+                and "client" not in instance.transport_params
+            ]
+            if isinstance(self.client, BlobStore)
+            else []
         )
+        for instance in borrowers:
+            instance.blob_store = self.blob_store
+        try:
+            return append(
+                cod_object=self,
+                instances=instances,
+                delete_local_origin=delete_local_origin,
+                treat_metadata_diffs_as_same=treat_metadata_diffs_as_same,
+                max_instance_size=max_instance_size,
+                max_series_size=max_series_size,
+                compress=compress,
+                verification=verification,
+            )
+        finally:
+            # An instance holding a store cannot be pickled.
+            for instance in borrowers:
+                instance.blob_store = None
 
     @public_method(write_only=True)
     def redact_pixel_data(
@@ -487,11 +496,14 @@ class CODObject:
         redact_pixel_data(self, redactions, reviewer=reviewer, fill_value=fill_value)
 
     def _sync(self, tar_storage_class: str = STANDARD_STORAGE_CLASS):
-        """Private: Sync tar+index and/or metadata to GCS, as needed.
+        """Upload the metadata, tar + index, and thumbnail, skipping any already in sync.
 
         Args:
             tar_storage_class: str - Storage class to use for the tar file (default: `STANDARD`).
-            See `google.cloud.storage.constants` for options.
+                See `google.cloud.storage.constants` for options.
+
+        Raises:
+            LockVerificationError: If the lock is no longer held. Nothing is uploaded.
         """
         # prior to sync, make some assertions
         if self._tar_synced and self._metadata_synced:
@@ -514,13 +526,14 @@ class CODObject:
             assert os.path.exists(
                 self.index_file_path
             ), "Tar sync attempted but CODObject has no index"
-            tar_blob = storage.Blob.from_string(self.tar_uri, client=self.client)
-            tar_blob.storage_class = tar_storage_class
-            index_blob = storage.Blob.from_string(self.index_uri, client=self.client)
-            upload_and_count_file(index_blob, self.index_file_path)
-            upload_and_count_file(tar_blob, self.tar_file_path)
+            upload_and_count_file(self.blob_store, self.index_uri, self.index_file_path)
+            upload_and_count_file(
+                self.blob_store,
+                self.tar_uri,
+                self.tar_file_path,
+                storage_class=tar_storage_class,
+            )
             self._tar_synced = True
-        # handle thumbnail sync if necessary
         self._sync_thumbnail()
         # now that the tar has been synced,
         # single overall sync message
@@ -556,12 +569,9 @@ class CODObject:
         if not os.path.exists(thumbnail_local_path):
             logger.info(f"Skipping thumbnail sync - thumbnail does not exist: {self}")
             return
-        # upload thumbnail to datastore
-        thumbnail_blob = storage.Blob.from_string(
-            thumbnail_metadata["uri"], client=self.client
+        upload_and_count_file(
+            self.blob_store, thumbnail_metadata["uri"], thumbnail_local_path
         )
-        upload_and_count_file(thumbnail_blob, thumbnail_local_path)
-        # we just synced the thumbnail, so it is guaranteed to be in the same state as the datastore
         self._thumbnail_synced = True
 
     @public_method(write_only=True)
@@ -630,8 +640,8 @@ class CODObject:
             The thumbnail as a numpy array.
 
         Raises:
-            WriteOperationInReadModeError: If `generate_if_missing=True` and mode is 'r'.
-            ValueError: If the thumbnail does not exist and `generate_if_missing=False`, or if opening the thumbnail fails for any reason.
+            WriteOperationInReadModeError: If the thumbnail is missing or stale, `generate_if_missing=True`, and mode is 'r'.
+            ValueError: If the thumbnail is missing or stale and `generate_if_missing=False`, or if opening the thumbnail fails for any reason.
             SeriesMissingPixelDataError: If thumbnail generation was attempted but none of the instances in the series have pixel data.
         """
         thumbnail_metadata = self._get_metadata_field("thumbnail")
@@ -643,9 +653,7 @@ class CODObject:
             thumbnail_metadata is None
             or len(thumbnail_metadata["instances"])
             != len(self._get_instances(strict_sorting=False))
-            or not storage.Blob.from_string(
-                thumbnail_metadata["uri"], client=self.client
-            ).exists()
+            or not self.blob_store.exists(thumbnail_metadata["uri"])
         )
         if needs_generation:
             if not generate_if_missing:
@@ -682,16 +690,24 @@ class CODObject:
 
     @public_method(write_only=True)
     def upload_error_log(self, message: str):
-        """To be used by caller in except block to upload an error.log to the datastore explaining what's wrong with this cod object"""
-        error_blob = storage.Blob.from_string(self.error_log_uri, client=self.client)
-        if error_blob.exists():
-            # because an error.log existing should cause cod objects to fail initialization,
-            # it should be impossible for error.log to exist when this method is called
+        """Upload `message` to the datastore as the error.log for this series.
+
+        While an error.log exists, initializing a CODObject for the series fails unless `override_errors=True`.
+
+        Raises:
+            ErrorLogExistsError: If the series already has an error.log.
+        """
+        if self.blob_store.exists(self.error_log_uri):
             msg = f"GRADIENT_STATE_LOGS:ERROR_LOG_ALREADY_EXISTS:{self}"
             logger.critical(msg)
             raise ErrorLogExistsError(msg)
         logger.warning(f"GRADIENT_STATE_LOGS:UPLOADING_ERROR_LOG:{self}:{message}")
-        upload_and_count_bytes(error_blob, message)
+        upload_and_count_bytes(
+            self.blob_store,
+            self.error_log_uri,
+            message.encode("utf-8"),
+            content_type="text/plain",
+        )
 
     @public_method()
     def integrity_check(self):
@@ -734,25 +750,25 @@ class CODObject:
     def delete_dependencies(
         self, dryrun=False, dirty=False, validate_blob_hash=False
     ) -> list[str]:
-        """Run an integrity check, loop over all instances, delete their dependencies.
+        """Delete every instance's dependencies, after checking the tar against the metadata.
 
         Args:
             dryrun: bool - If True, log what would be deleted but don't actually delete.
             dirty: bool - DEPRECATED. Use mode='r' or mode='w' at initialization.
-            validate_blob_hash: bool - If True, validate blob hash before deletion.
-
-        Raises an error if validation fails (to be try/caught by the caller);
-        the idea being that such a failure will leave a hanging lock, effectively bricking the CODObject until a developer
-        goes in manually and figures out what went wrong.
+            validate_blob_hash: bool - If True, validate blob hash before deletion
+                (see `Instance.delete_dependencies`).
 
         Returns:
-            The list of URIs that got deleted
+            The URIs that were deleted (or would be, if `dryrun`).
+
+        Raises:
+            TarValidationError: if the tar and metadata disagree; nothing is deleted.
+            PreconditionFailed: if a dependency is replaced after its hash is checked.
         """
         self.integrity_check()
-        # If we get here all checks have passed and it is safe to delete the dependencies
         deleted_dependencies = []
         for instance in self._metadata.instances.values():
-            instance.transport_params = dict(client=self.client)
+            instance.blob_store = self.blob_store
             deleted_dependencies.extend(
                 instance.delete_dependencies(
                     dryrun=dryrun, validate_blob_hash=validate_blob_hash
@@ -800,18 +816,16 @@ class CODObject:
 
     # Internal operations
     def _force_fetch_tar(self, fetch_index: bool = True):
-        """Download the tarball (and index) from GCS.
-        In some cases, like ingestion, we may not need the index as it will be recalculated.
-        This method circumvents COD caching logic, which is why it's not public. Only use it if you know what you're doing.
-        """
-        tar_blob = storage.Blob.from_string(self.tar_uri, client=self.client)
-        tar_blob.download_to_filename(self.tar_file_path)
-        metrics.STORAGE_CLASS_COUNTERS["GET"][tar_blob.storage_class].inc()
+        """Download the tar (and index) from the datastore, overwriting any unsynced local changes to them."""
+        tar_storage_class = self.blob_store.download_to_file(
+            self.tar_uri, self.tar_file_path
+        )
+        metrics.STORAGE_CLASS_COUNTERS["GET"][tar_storage_class].inc()
         if fetch_index:
-            index_blob = storage.Blob.from_string(self.index_uri, client=self.client)
-            index_blob.download_to_filename(self.index_file_path)
-            metrics.STORAGE_CLASS_COUNTERS["GET"][index_blob.storage_class].inc()
-        # we just fetched the tar, so it is guaranteed to be in the same state as the datastore
+            index_storage_class = self.blob_store.download_to_file(
+                self.index_uri, self.index_file_path
+            )
+            metrics.STORAGE_CLASS_COUNTERS["GET"][index_storage_class].inc()
         self._tar_synced = True
 
     def _wipe_local(self):
@@ -852,19 +866,18 @@ class CODObject:
         return instance_uid_to_local_path
 
     def _gzip_and_upload_metadata(self):
-        """
-        Given a SeriesMetadata object and a blob to upload it to, convert the object to JSON, gzip it,
-        and upload it to the blob
+        """Upload the series metadata as gzipped JSON.
+
+        Each instance's `dicom_uri` points into the datastore tar in the uploaded copy only.
         """
         instance_uid_to_local_path = self._set_dicom_uris_to_datastore()
-        metadata_blob = storage.Blob.from_string(self.metadata_uri, client=self.client)
-        metadata_blob.content_encoding = "gzip"
-        compressed_metadata = self._metadata.to_gzipped_json()
-        metadata_blob.upload_from_string(
-            compressed_metadata, content_type="application/json", retry=DEFAULT_RETRY
+        upload_and_count_bytes(
+            self.blob_store,
+            self.metadata_uri,
+            self._metadata.to_gzipped_json(),
+            content_type="application/json",
+            content_encoding="gzip",
         )
-        metrics.STORAGE_CLASS_COUNTERS["CREATE"][metadata_blob.storage_class].inc()
-        # set the dicom_uri of each instance back to the local path
         for uid, local_path in instance_uid_to_local_path.items():
             self._metadata.instances[uid].dicom_uri = local_path
 
@@ -980,7 +993,7 @@ class CODObject:
     def from_uri(
         cls,
         uri: str,
-        client: storage.Client,
+        client: Union[storage.Client, BlobStore],
         mode: Literal["r", "w", "a", "e"],
         hashed_uids: bool,
         create_if_missing: bool,
@@ -991,7 +1004,7 @@ class CODObject:
 
         Args:
             uri: str - The URI of the CODObject.
-            client: storage.Client - The GCS client.
+            client: storage.Client | BlobStore - The GCS client or `BlobStore` to reach the datastore through.
             mode: str - Access mode: "r" for read-only, "w" for write (overwrite), "a" for append, "e" for edit.
             hashed_uids: bool - Whether UIDs are hashed.
             create_if_missing: bool - Whether to create if missing.

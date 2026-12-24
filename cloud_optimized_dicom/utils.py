@@ -10,16 +10,17 @@ import collections
 import io
 import warnings
 from base64 import b64encode
-from typing import Optional
+from typing import Optional, Union
 
 import cv2
 import filetype
 import google_crc32c
 import numpy as np
+from google.api_core.exceptions import NotFound
 from google.cloud import storage
-from google.cloud.storage.retry import DEFAULT_RETRY
 
 import cloud_optimized_dicom.metrics as metrics
+from cloud_optimized_dicom.blob_store import BlobStore, as_blob_store
 from cloud_optimized_dicom.config import logger
 from cloud_optimized_dicom.errors import WriteOperationInReadModeError
 
@@ -59,44 +60,57 @@ def is_remote(uri: str) -> bool:
     return any(uri.startswith(prefix) for prefix in REMOTE_IDENTIFIERS)
 
 
-def upload_and_count_file(blob: storage.Blob, file_path: str):
-    """Wraps `blob.upload_from_filename` with the proper beam creation counter metric"""
-    blob.upload_from_filename(file_path, retry=DEFAULT_RETRY)
-    metrics.STORAGE_CLASS_COUNTERS["CREATE"][blob.storage_class].inc()
+def upload_and_count_file(
+    blob_store: BlobStore,
+    uri: str,
+    file_path: str,
+    storage_class: Optional[str] = None,
+):
+    """Uploads `file_path` to `uri` and counts the creation under its storage class."""
+    written = blob_store.upload_file(uri, file_path, storage_class=storage_class)
+    metrics.STORAGE_CLASS_COUNTERS["CREATE"][written.storage_class].inc()
 
 
-def upload_and_count_bytes(blob: storage.Blob, bytes: bytes):
-    """Wraps `blob.upload_from_string` with the proper beam creation counter metric"""
-    blob.upload_from_string(bytes, retry=DEFAULT_RETRY)
-    metrics.STORAGE_CLASS_COUNTERS["CREATE"][blob.storage_class].inc()
+def upload_and_count_bytes(
+    blob_store: BlobStore,
+    uri: str,
+    data: bytes,
+    *,
+    content_type: str,
+    content_encoding: Optional[str] = None,
+):
+    """Uploads `data` to `uri` and counts the creation under its storage class."""
+    written = blob_store.upload_bytes(
+        uri, data, content_type=content_type, content_encoding=content_encoding
+    )
+    metrics.STORAGE_CLASS_COUNTERS["CREATE"][written.storage_class].inc()
 
 
-def _delete_gcs_dep(uri: str, client: storage.Client, expected_crc32c: str = None):
+def _delete_blob_dep(
+    uri: str, blob_store: BlobStore, expected_crc32c: Optional[str] = None
+) -> bool:
+    """Deletes the dependency at `uri`, returning whether it was deleted.
+
+    It is skipped if missing, or if its CRC32C differs from a given `expected_crc32c`.
+
+    Raises:
+        PreconditionFailed: if it is replaced after its CRC32C is checked.
     """
-    Delete a dependency from GCS.
-    Args:
-        uri: str - The URI of the dependency to delete.
-        client: storage.Client - The client to use to delete the blob.
-        expected_crc32c: str - The expected CRC32C of the blob. If provided, the blob will be validated against this value before deletion.
-    Returns:
-        bool - Whether the blob was deleted.
-    """
-    blob = storage.Blob.from_string(uri, client=client)
-    if not blob.exists():
+    if (dependency := blob_store.stat(uri)) is None:
         metrics.DEP_DOES_NOT_EXIST.inc()
         logger.warning(f"Skipping deletion of {uri} due to non-existence")
         return False
-    # validate crc32c if expected hash was provided
-    if expected_crc32c:
-        blob.reload()
-        if blob.crc32c != expected_crc32c:
-            metrics.INSTANCE_BLOB_CRC32C_MISMATCH.inc()
-            logger.warning(
-                f"Skipping deletion of {uri} due to hash mismatch (expected {expected_crc32c}, got {blob.crc32c})"
-            )
-            return False
-    # If we get here, none of the early exit conditions were met, so we can delete the file
-    blob.delete(retry=DEFAULT_RETRY)
+    if expected_crc32c and dependency.crc32c != expected_crc32c:
+        metrics.INSTANCE_BLOB_CRC32C_MISMATCH.inc()
+        logger.warning(
+            f"Skipping deletion of {uri} due to hash mismatch (expected {expected_crc32c}, got {dependency.crc32c})"
+        )
+        return False
+    # delete only the bytes whose hash was checked, not a file written since
+    blob_store.delete(
+        uri,
+        if_generation_match=dependency.generation if expected_crc32c else None,
+    )
     metrics.NUM_DELETES.inc()
     return True
 
@@ -109,23 +123,19 @@ def file_is_dicom(instance_path: str) -> bool:
     return True
 
 
-def delete_uploaded_blobs(client: storage.Client, uris_to_delete: list[str]):
+def delete_uploaded_blobs(
+    client: Union[storage.Client, BlobStore], uris_to_delete: list[str]
+):
+    """Deletes every object under each folder URI in `uris_to_delete`
+    (e.g. `gs://siskin-172863-test-data/concat-output`).
     """
-    Helper method used by tests to delete blobs they have created, resetting the test
-    environment for a subsequent test. Takes a GCS client and a list of GCS uris to delete.
-    These URIs should be folders (e.g. 'gs://siskin-172863-test-data/concat-output'), and
-    this method will delete everything in the folder
-    """
-    from google.api_core.exceptions import NotFound
-
-    for gcs_uri in uris_to_delete:
-        bucket_name, folder_name = gcs_uri.replace("gs://", "").split("/", 1)
-        for blob in client.list_blobs(bucket_name, prefix=f"{folder_name}/"):
+    blob_store = as_blob_store(client)
+    for folder_uri in uris_to_delete:
+        for uri in list(blob_store.list_uris(f"{folder_uri}/")):
             try:
-                blob.delete()
+                blob_store.delete(uri)
             except NotFound:
-                # Blob already deleted or doesn't exist - this is fine since
-                # the goal is to ensure the blob doesn't exist
+                # already gone, which is the goal
                 pass
 
 
