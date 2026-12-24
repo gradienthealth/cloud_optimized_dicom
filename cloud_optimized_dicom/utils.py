@@ -17,7 +17,6 @@ import filetype
 import google_crc32c
 import numpy as np
 from google.cloud import storage
-from google.cloud.storage.retry import DEFAULT_RETRY
 
 import cloud_optimized_dicom.metrics as metrics
 from cloud_optimized_dicom.blob_store import BlobStore
@@ -86,32 +85,31 @@ def upload_and_count_bytes(
     metrics.STORAGE_CLASS_COUNTERS["CREATE"][written.storage_class].inc()
 
 
-def _delete_gcs_dep(uri: str, client: storage.Client, expected_crc32c: str = None):
+def _delete_blob_dep(
+    uri: str, blob_store: BlobStore, expected_crc32c: Optional[str] = None
+) -> bool:
+    """Deletes the dependency at `uri`, returning whether it was deleted.
+
+    It is skipped if missing, or if its CRC32C differs from a given `expected_crc32c`.
+
+    Raises:
+        PreconditionFailed: if it is replaced after its CRC32C is checked.
     """
-    Delete a dependency from GCS.
-    Args:
-        uri: str - The URI of the dependency to delete.
-        client: storage.Client - The client to use to delete the blob.
-        expected_crc32c: str - The expected CRC32C of the blob. If provided, the blob will be validated against this value before deletion.
-    Returns:
-        bool - Whether the blob was deleted.
-    """
-    blob = storage.Blob.from_string(uri, client=client)
-    if not blob.exists():
+    if (dependency := blob_store.stat(uri)) is None:
         metrics.DEP_DOES_NOT_EXIST.inc()
         logger.warning(f"Skipping deletion of {uri} due to non-existence")
         return False
-    # validate crc32c if expected hash was provided
-    if expected_crc32c:
-        blob.reload()
-        if blob.crc32c != expected_crc32c:
-            metrics.INSTANCE_BLOB_CRC32C_MISMATCH.inc()
-            logger.warning(
-                f"Skipping deletion of {uri} due to hash mismatch (expected {expected_crc32c}, got {blob.crc32c})"
-            )
-            return False
-    # If we get here, none of the early exit conditions were met, so we can delete the file
-    blob.delete(retry=DEFAULT_RETRY)
+    if expected_crc32c and dependency.crc32c != expected_crc32c:
+        metrics.INSTANCE_BLOB_CRC32C_MISMATCH.inc()
+        logger.warning(
+            f"Skipping deletion of {uri} due to hash mismatch (expected {expected_crc32c}, got {dependency.crc32c})"
+        )
+        return False
+    # delete only the bytes whose hash was checked, not a file written since
+    blob_store.delete(
+        uri,
+        if_generation_match=dependency.generation if expected_crc32c else None,
+    )
     metrics.NUM_DELETES.inc()
     return True
 

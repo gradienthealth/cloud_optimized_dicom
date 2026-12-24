@@ -732,25 +732,25 @@ class CODObject:
     def delete_dependencies(
         self, dryrun=False, dirty=False, validate_blob_hash=False
     ) -> list[str]:
-        """Run an integrity check, loop over all instances, delete their dependencies.
+        """Delete every instance's dependencies, after checking the tar against the metadata.
 
         Args:
             dryrun: bool - If True, log what would be deleted but don't actually delete.
             dirty: bool - DEPRECATED. Use mode='r' or mode='w' at initialization.
-            validate_blob_hash: bool - If True, validate blob hash before deletion.
-
-        Raises an error if validation fails (to be try/caught by the caller);
-        the idea being that such a failure will leave a hanging lock, effectively bricking the CODObject until a developer
-        goes in manually and figures out what went wrong.
+            validate_blob_hash: bool - If True, validate blob hash before deletion
+                (see `Instance.delete_dependencies`).
 
         Returns:
-            The list of URIs that got deleted
+            The URIs that were deleted (or would be, if `dryrun`).
+
+        Raises:
+            TarValidationError: if the tar and metadata disagree; nothing is deleted.
+            PreconditionFailed: if a dependency is replaced after its hash is checked.
         """
         self.integrity_check()
-        # If we get here all checks have passed and it is safe to delete the dependencies
         deleted_dependencies = []
         for instance in self._metadata.instances.values():
-            instance.transport_params = dict(client=self.client)
+            instance.blob_store = self.blob_store
             deleted_dependencies.extend(
                 instance.delete_dependencies(
                     dryrun=dryrun, validate_blob_hash=validate_blob_hash
