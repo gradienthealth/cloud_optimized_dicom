@@ -7,6 +7,11 @@
 
 A library for efficiently storing and interacting with DICOM files in the cloud.
 
+<p>
+  <a href="https://gradienthealth.io"><img src="https://raw.githubusercontent.com/gradienthealth/cloud_optimized_dicom/main/.github/assets/gradient-health-logo.png" alt="Gradient Health logo" height="20" align="center"></a>
+  Developed and maintained by <a href="https://gradienthealth.io">Gradient Health</a>
+</p>
+
 # Development Setup
 
 ## Prerequisites
