@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.4.0](https://github.com/gradienthealth/cloud_optimized_dicom/compare/v2.3.1...v2.4.0) (2026-12-30)
+
+
+### Features
+
+* **PROC-4885:** accept an in-memory FakeBlobStore wherever COD takes a GCS client ([#166](https://github.com/gradienthealth/cloud_optimized_dicom/issues/166)) ([5834ff8](https://github.com/gradienthealth/cloud_optimized_dicom/commit/5834ff84dc41efdf31a85993d896999aba489c1d))
+
+
+### Documentation
+
+* **NO-ISSUE:** credit Gradient Health in the README ([#177](https://github.com/gradienthealth/cloud_optimized_dicom/issues/177)) ([7241c21](https://github.com/gradienthealth/cloud_optimized_dicom/commit/7241c21b69b852499ba2346f2e556a798515bdce))
+
 ## [2.3.1](https://github.com/gradienthealth/cloud_optimized_dicom/compare/v2.3.0...v2.3.1) (2026-12-11)
 
 
