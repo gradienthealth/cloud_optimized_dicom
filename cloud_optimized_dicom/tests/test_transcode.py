@@ -147,6 +147,25 @@ def test_recompress_wraps_out_of_range_jpeg_lossless_predictions(tmp_path):
     assert (pixel_array(ds, raw=True) == source_pixels).all()
 
 
+@pytest.mark.parametrize("syntax", [JPEGLosslessSV1, JPEGLossless], ids=["sv1", "p14"])
+def test_recompresses_jpeg_lossless_colour_despite_stale_planar_configuration(
+    tmp_path, syntax
+):
+    # Misread as planar, this image still encodes smaller than its source, so
+    # only the pixel comparison can fail. Noisier images hit the size check.
+    source_pixels = np.full((64, 64, 3), 128, dtype=np.uint8)
+    source_pixels[8:16, 8:16, 0] = 255
+    source = synthetic_image(**YBR8)
+    source.PixelData = source_pixels.tobytes()
+    ds = pydicom.dcmread(write_encoded_image(tmp_path / "source.dcm", syntax, source))
+    ds.PlanarConfiguration = 1
+
+    outcome = recompress_to_jpeg2000_lossless(ds)
+
+    assert outcome is TranscodeOutcome.RECOMPRESSED
+    assert (pixel_array(ds, raw=True) == source_pixels).all()
+
+
 @pytest.mark.parametrize(
     "syntax", [JPEGBaseline8Bit, JPEG2000Lossless], ids=["lossy", "jpeg2000"]
 )
